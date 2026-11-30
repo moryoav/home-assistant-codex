@@ -245,19 +245,21 @@ def main():
                                        details="", question="", completed_at=server.utc_now())
                     if (reply or prompt).startswith("Inspect with blocked browser requests"):
                         server.update_task(task_id, verification=[permission_check()])
-                    if (reply or prompt).startswith("Inspect without available approvals"):
+                    if (reply or prompt).startswith(("Inspect without available approvals", "Inspect with only a Home Assistant denial")):
                         check = permission_check(permission_rules)
-                        check.update(status="issues", findings=[
-                            {"kind": "policy", "message": "Camera streaming needs separate support in the inspection browser.",
-                             "count": 2, "viewports": ["desktop", "mobile"], "permission_status": "unavailable"},
-                            {"kind": "home_assistant", "message": "Home Assistant denied access for the read-only browser account.",
-                             "count": 1, "viewports": ["desktop"], "permission_status": "rejected"},
-                            {"kind": "dashboard", "message": "Unspecified dashboard script error (Object)",
-                             "count": 1, "viewports": ["desktop"],
-                             "script_locations": [{"pathname": "/local/card.js", "line": 18, "column": 9}]},
-                            {"kind": "dashboard", "message": "Unspecified dashboard script error (Object)",
-                             "count": 1, "viewports": ["desktop"], "script_locations": []},
-                        ])
+                        findings = [{"kind": "home_assistant", "message": "Home Assistant denied access for the read-only browser account.",
+                                     "count": 1, "viewports": ["desktop"], "permission_status": "rejected"}]
+                        if (reply or prompt).startswith("Inspect without available approvals"):
+                            findings.extend([
+                                {"kind": "policy", "message": "Camera streaming needs separate support in the inspection browser.",
+                                 "count": 2, "viewports": ["desktop", "mobile"], "permission_status": "unavailable"},
+                                {"kind": "dashboard", "message": "Unspecified dashboard script error (Object)",
+                                 "count": 1, "viewports": ["desktop"],
+                                 "script_locations": [{"pathname": "/local/card.js", "line": 18, "column": 9}]},
+                                {"kind": "dashboard", "message": "Unspecified dashboard script error (Object)",
+                                 "count": 1, "viewports": ["desktop"], "script_locations": []},
+                            ])
+                        check.update(status="issues", findings=findings)
                         server.update_task(task_id, verification=[check])
                 server.finish_activity(task_id)
                 server.active_task_runners.discard(task_id)

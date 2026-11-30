@@ -1020,7 +1020,7 @@ function renderVerification(turn, taskId) {
     const review = renderBrowserPermissions(check, turn, taskId);
     if (review) row.append(review);
     else if (check.operation === "dashboard" && !check.permission_candidates?.length &&
-             (check.permission_candidates_omitted || findings.some(finding => finding.permission_status === "unavailable") ||
+             (check.permission_candidates_omitted || findings.some(finding => ["unavailable", "rejected"].includes(finding.permission_status)) ||
               (!findings.length && check.blocked?.length)))
       row.append(textNode("p", "No requests are available for approval for this capture.", "muted"));
     section.append(row);

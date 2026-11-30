@@ -147,6 +147,14 @@ async function task(page) {
     assert.equal(await limited.getByText(/Source unavailable/).isVisible(), true);
     assert.equal(await limited.getByText('No requests are available for approval for this capture.').isVisible(), true);
     assert.equal(await limited.getByRole('button', {name: 'Allow for this capture', exact: true}).count(), 0);
+    await page.locator('#new-chat').click();
+    await page.locator('#message').fill('Inspect with only a Home Assistant denial');
+    await page.getByRole('button', {name: 'Send message', exact: true}).click();
+    const denied = page.locator('.verification-result.is-issues').last();
+    await denied.locator('summary').click();
+    assert.equal(await denied.getByText(/Rejected by Home Assistant/).isVisible(), true);
+    assert.equal(await denied.getByText('No requests are available for approval for this capture.').isVisible(), true);
+    assert.equal(await denied.getByRole('button', {name: 'Allow for this capture', exact: true}).count(), 0);
     assert.deepEqual(errors, []);
     console.log('PASS: batch selection, remembered/once decisions, fresh retry evidence, stale rejection, safe details, drafts, saved permissions after reload, revocation, mobile dark mode, and no page errors.');
   } finally { await browser.close(); }

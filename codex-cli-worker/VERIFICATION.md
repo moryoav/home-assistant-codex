@@ -40,7 +40,10 @@ long-lived token is needed. These tools do not need the optional `HA_TOKEN` sett
 Browser results include console errors, failed HTTP responses, blocked requests,
 and visible error cards. Repeated findings include counts and affected viewports,
 grouped as resource failures, Home Assistant errors, dashboard errors, blocked
-actions, or blocked diagnostic logging/notifications. Diagnostic write attempts
+actions, or blocked diagnostic logging/notifications. Script error findings
+include the source pathname, line and column and up to four locations from
+the error and its stack when available. Source URLs are stored without the
+host, credentials, query or fragment. Diagnostic write attempts
 remain blocked but do not alone mark a capture as having rendering issues.
 Capturing screenshots is evidence for visual review, not
 a guarantee of correct layout. API results distinguish `observed`, `passed`, and

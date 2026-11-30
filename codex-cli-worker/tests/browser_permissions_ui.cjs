@@ -143,6 +143,8 @@ async function task(page) {
     await limited.locator('summary').click();
     assert.equal(await limited.getByText(/Camera streaming.*Approval unavailable/).isVisible(), true);
     assert.equal(await limited.getByText(/read-only browser account.*Rejected by Home Assistant/).isVisible(), true);
+    assert.equal(await limited.getByText('/local/card.js:18:9', {exact: true}).isVisible(), true);
+    assert.equal(await limited.getByText(/Source unavailable/).isVisible(), true);
     assert.equal(await limited.getByText('No requests are available for approval for this capture.').isVisible(), true);
     assert.equal(await limited.getByRole('button', {name: 'Allow for this capture', exact: true}).count(), 0);
     assert.deepEqual(errors, []);

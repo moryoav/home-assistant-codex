@@ -252,6 +252,11 @@ def main():
                              "count": 2, "viewports": ["desktop", "mobile"], "permission_status": "unavailable"},
                             {"kind": "home_assistant", "message": "Home Assistant denied access for the read-only browser account.",
                              "count": 1, "viewports": ["desktop"], "permission_status": "rejected"},
+                            {"kind": "dashboard", "message": "Unspecified dashboard script error (Object)",
+                             "count": 1, "viewports": ["desktop"],
+                             "script_locations": [{"pathname": "/local/card.js", "line": 18, "column": 9}]},
+                            {"kind": "dashboard", "message": "Unspecified dashboard script error (Object)",
+                             "count": 1, "viewports": ["desktop"], "script_locations": []},
                         ])
                         server.update_task(task_id, verification=[check])
                 server.finish_activity(task_id)

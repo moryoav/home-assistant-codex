@@ -992,8 +992,12 @@ function renderVerification(turn, taskId) {
         for (const finding of group) {
           const label = permissionLabels[finding.permission_status];
           row.append(textNode("p", label ? `${finding.message} · ${label}` : finding.message));
+          const locations = finding.script_locations;
+          if (Array.isArray(locations) && locations.length)
+            row.append(textNode("pre", locations.map(({pathname, line, column}) => `${pathname}:${line}:${column}`).join("\n")));
+          const unknownSource = Array.isArray(locations) && !locations.length ? " · Source unavailable" : "";
           const views = Array.isArray(finding.viewports) ? finding.viewports.join(", ") : "";
-          row.append(textNode("small", `${finding.count > 1 ? `${finding.count} occurrences` : "1 occurrence"}${views ? ` · ${views}` : ""}`));
+          row.append(textNode("small", `${finding.count > 1 ? `${finding.count} occurrences` : "1 occurrence"}${views ? ` · ${views}` : ""}${unknownSource}`));
         }
       }
       if (check.findings_omitted) row.append(textNode("p", "Additional findings were omitted because the evidence limit was reached."));

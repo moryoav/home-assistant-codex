@@ -101,6 +101,19 @@ async function main() {
       response.end('{"state":"on"}'); return;
     }
     if (request.url === '/local/missing.js') { response.writeHead(404); response.end(); return; }
+    if (request.url.startsWith('/local/verification-errors.js?')) {
+      response.setHeader('Content-Type', 'text/javascript');
+      const source = "console.error('Object');\n//# sourceURL=http://fixture-user:fixture-password@fixture.invalid/local/virtual-error.js?key=fixture-signature#fixture-fragment";
+      response.end([
+        "console.error('Object');",
+        "function leaf() { throw Error('Fixture stack http://fixture-user:fixture-password@fixture.invalid/media/video?key=fixture-signature#fixture-fragment'); }",
+        "function parent() { leaf(); }",
+        "setTimeout(parent);",
+        `eval(${JSON.stringify(source)});`,
+        "Promise.reject({ code: 'fixture' });",
+      ].join('\n'));
+      return;
+    }
     if (['/browser_mod.js', '/custom_icons/main.js', '/integration-a/frontend.js?v=123'].includes(request.url)) {
       response.setHeader('Content-Type', 'text/javascript');
       response.end('window.loadedAssets = (window.loadedAssets || 0) + 1;'); return;
@@ -184,6 +197,9 @@ async function main() {
             for (const url of ['/integration-b/other.mjs', '/integration-b/panel.mjs?version=other']) {
               const script=document.createElement('script');script.src=url;document.body.append(script);
             }
+            const diagnosticScript = document.createElement('script');
+            diagnosticScript.src = '/local/verification-errors.js?key=fixture-signature#fixture-fragment';
+            document.body.append(diagnosticScript);
             ha.shadowRoot.querySelector('hui-view').innerHTML+='<hui-error-card>Custom element does not exist: missing-card</hui-error-card>';
             console.error('Fixture custom card error');` : ''}
           }
@@ -403,6 +419,17 @@ async function main() {
     assert(!requests.includes('/integration-b/other.mjs'));
     assert(!requests.includes('/integration-b/panel.mjs?version=other'));
     assert.equal(second.findings.find(item => item.message === 'Fixture custom card error').count, 2);
+    for (const pathname of ['/local/verification-errors.js', '/local/virtual-error.js']) {
+      const finding = second.findings.find(item => item.message === 'Unspecified dashboard script error (Object)' &&
+        item.script_locations?.[0]?.pathname === pathname);
+      assert.equal(finding?.script_locations[0].line, 1, JSON.stringify(second.findings));
+      assert(finding.script_locations[0].column > 0);
+      assert.equal(finding.count, 2);
+    }
+    const stack = second.findings.find(item => item.message === 'Fixture stack /media/video')?.script_locations;
+    assert(stack?.some(item => item.pathname === '/local/verification-errors.js' && item.line === 2), JSON.stringify(stack));
+    assert(stack.some(item => item.pathname === '/local/verification-errors.js' && item.line === 3), JSON.stringify(stack));
+    assert.doesNotMatch(JSON.stringify(second), /fixture-user|fixture-password|fixture-signature|fixture-fragment/);
     assert(second.findings.some(item => item.message.startsWith('Redirect /local/redirect.js') && item.permission_status === 'unavailable'));
     assert.equal(redirectedRequests, 0);
     assert(!upstream.slice(beforeBad).includes('call_service'));

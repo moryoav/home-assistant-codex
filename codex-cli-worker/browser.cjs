@@ -97,6 +97,40 @@ function allowRequest(url, origin, method, dashboardPath) {
     || url.pathname === '/';
 }
 
+/** Take the pathname only. Source URLs can carry credentials and signed query parameters. */
+function scriptPath(value) {
+  try {
+    const url = new URL(value);
+    if (['http:', 'https:'].includes(url.protocol) && url.pathname.length <= LIMITS.path_length)
+      return url.pathname;
+  } catch (_) { /* The browser may omit a URL or supply an opaque location. */ }
+  return null;
+}
+
+/** Keep only a validated pathname and one-based coordinates for each frame. */
+function scriptLocation(url, line, column) {
+  const pathname = scriptPath(url);
+  if (!pathname || !Number.isSafeInteger(line) || line < 1 || !Number.isSafeInteger(column) || column < 1)
+    return null;
+  return { pathname, line, column };
+}
+
+/** Keep the reported source plus up to four distinct source locations in total. */
+function scriptLocations(location, stack = '') {
+  const first = scriptLocation(location.url, location.line + 1, location.column + 1);
+  const locations = first ? [first] : [];
+  if (typeof stack !== 'string') return locations;
+  for (const row of stack.slice(0, 8192).split('\n')) {
+    const frame = /^at (?:[^(]*\()?(https?:\/\/\S+):(\d+):(\d+)\)?$/i.exec(row.trim());
+    if (!frame) continue;
+    const next = scriptLocation(frame[1], Number(frame[2]), Number(frame[3]));
+    if (next && !locations.some(item => item.pathname === next.pathname && item.line === next.line && item.column === next.column))
+      locations.push(next);
+    if (locations.length >= 4) break;
+  }
+  return locations;
+}
+
 /**
  * Load a Home Assistant dashboard in headless Chromium at a desktop and a
  * mobile size and save a screenshot of each. Requests and WebSocket messages
@@ -133,8 +167,6 @@ async function inspect(input) {
   const blockedURLs = new Set();
   /** Name a resource by its path, preceded by the host when it is external. */
   const resourceLabel = url => `${url.origin === origin ? '' : url.host}${url.pathname}`;
-  /** Turn an error text that says nothing by itself into a readable message. */
-  const scriptError = text => text.length <= 3 || text === 'Object' ? `Unspecified dashboard script error (${text})` : text;
   let stage = 'launch';
   let browser, activePage, activeViewport;
   /**
@@ -159,8 +191,16 @@ async function inspect(input) {
   const reportBlocked = (label, decision, kind = 'policy') => {
     const message = decision.reason ? `${label}. ${decision.reason}` : label;
     // The worker confirms whether the candidate made it into the final review list.
-    const details = decision.status === 'held' ? { permission_id: decision.id } : { permission_status: 'unavailable' };
+    // Group optional diagnostics so repeated log variants don't crowd out other findings.
+    const details = decision.status !== 'held' ? { permission_status: 'unavailable' }
+      : kind === 'diagnostic' ? {} : { permission_id: decision.id };
     add(kind === 'diagnostic' ? null : blocked, message, kind, details);
+  };
+  /** Store sanitized error text and frame locations instead of a raw stack. */
+  const addScriptError = (text, locations) => {
+    const safe = text.replace(/https?:\/\/\S+/gi, url => scriptPath(url) || '[URL]');
+    const message = safe.length <= 3 || safe === 'Object' ? `Unspecified dashboard script error (${safe})` : safe;
+    add(errors, message, 'dashboard', { script_locations: locations });
   };
   /** Return the errors, blocked items, and findings gathered so far. */
   const evidence = () => ({errors, blocked, findings: [...findings.values()], findings_omitted: omitted, ...permissions.evidence()});
@@ -180,6 +220,11 @@ async function inspect(input) {
     });
     stage = 'context';
     const context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
+    context.on('weberror', event => {
+      if (event.page() !== activePage) return;
+      const error = event.error();
+      addScriptError(error.message, scriptLocations(event.location(), error.stack));
+    });
     // Intercepted documents need explicit local access on recent Chromium.
     // Authenticated HTTP and WebSocket traffic remains restricted to Core.
     stage = 'permissions';
@@ -387,9 +432,8 @@ async function inspect(input) {
         if (text.startsWith('Failed to load resource:')) return;
         if (/Blocked by dashboard verification/.test(text) && /system log|notification/i.test(text))
           add(null, 'Dashboard diagnostic logging or notification was blocked', 'diagnostic');
-        else add(errors, scriptError(text));
+        else addScriptError(text, scriptLocations(msg.location()));
       });
-      page.on('pageerror', error => add(errors, scriptError(error.message)));
       page.on('requestfailed', req => {
         if (!blockedURLs.has(req.url()))
           add(errors, `Resource failed ${resourceLabel(new URL(req.url()))}: ${req.failure()?.errorText || 'network error'}`, 'resource');

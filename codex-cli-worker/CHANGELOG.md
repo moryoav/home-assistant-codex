@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.85
+
+- Explained which dashboard requests are held for approval, unavailable in the inspection browser, or rejected by Home Assistant. Showed when there are no requests to approve.
+- Showed recognizable actions and their targets in approval prompts. Made approval for the current capture the default and explained what remembering an action allows.
+- Added script pathnames, line and column numbers, and available stack locations with URL credentials, query strings, and fragments removed. Trimmed optional script details first when the report reaches its size limit.
+
+Update the worker app to **0.1.85** for these changes. The integration is also available at **0.1.85**.
+
 ## 0.1.84
 
 - Added approval for unfamiliar Home Assistant WebSocket requests during dashboard verification, including custom-card module reads.

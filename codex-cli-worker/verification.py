@@ -546,6 +546,11 @@ class Verification:
                     elif raw:
                         # An older integration can't identify the installation approvals bind to.
                         result["permission_review_unavailable"] = INTEGRATION_UPDATE_NOTE
+                    reviewable = {candidate["id"] for candidate in candidates}
+                    for finding in result.get("findings", ()):
+                        identifier = finding.pop("permission_id", None)
+                        if isinstance(identifier, str):
+                            finding["permission_status"] = "held" if identifier in reviewable else "unavailable"
                     result.update(permission_candidates=candidates, permission_scope=installation,
                                   permission_candidates_omitted=omitted)
                     if store_error:

@@ -973,18 +973,25 @@ function renderVerification(turn, taskId) {
     if (check.message) row.append(textNode("pre", check.message));
     if (check.state !== undefined) row.append(textNode("p", `State: ${check.state}${check.expected_state !== null ? ` · Expected: ${check.expected_state}` : ""}`));
     if (check.attributes && Object.keys(check.attributes).length) row.append(textNode("pre", JSON.stringify(check.attributes, null, 2)));
-    if (Array.isArray(check.findings) && check.findings.length) {
+    const findings = Array.isArray(check.findings) ? check.findings : [];
+    if (findings.length) {
       const groups = {
         resource: "Resources that could not load", home_assistant: "Home Assistant errors",
         dashboard: "Dashboard errors", policy: "Blocked actions and requests",
         diagnostic: "Blocked diagnostic logging and notifications",
       };
+      const permissionLabels = {
+        held: "Held for approval",
+        unavailable: "Approval unavailable",
+        rejected: "Rejected by Home Assistant",
+      };
       for (const [kind, title] of Object.entries(groups)) {
-        const findings = check.findings.filter(finding => finding.kind === kind);
-        if (!findings.length) continue;
+        const group = findings.filter(finding => finding.kind === kind);
+        if (!group.length) continue;
         row.append(textNode("h4", title));
-        for (const finding of findings) {
-          row.append(textNode("p", finding.message));
+        for (const finding of group) {
+          const label = permissionLabels[finding.permission_status];
+          row.append(textNode("p", label ? `${finding.message} · ${label}` : finding.message));
           const views = Array.isArray(finding.viewports) ? finding.viewports.join(", ") : "";
           row.append(textNode("small", `${finding.count > 1 ? `${finding.count} occurrences` : "1 occurrence"}${views ? ` · ${views}` : ""}`));
         }
@@ -1005,9 +1012,13 @@ function renderVerification(turn, taskId) {
     if (check.permission_review_unavailable) row.append(textNode("p", check.permission_review_unavailable));
     if (check.permission_store_error) row.append(textNode("p", check.permission_store_error));
     if (check.permission_candidates_omitted)
-      row.append(textNode("p", "Some blocked requests can't be offered for approval: they were incomplete, looked like credentials, or exceeded the review limit."));
+      row.append(textNode("p", "Some requests were left out of the approval list because their details could not be reviewed or the review limit was reached."));
     const review = renderBrowserPermissions(check, turn, taskId);
     if (review) row.append(review);
+    else if (check.operation === "dashboard" && !check.permission_candidates?.length &&
+             (check.permission_candidates_omitted || findings.some(finding => finding.permission_status === "unavailable") ||
+              (!findings.length && check.blocked?.length)))
+      row.append(textNode("p", "No requests are available for approval for this capture.", "muted"));
     section.append(row);
   }
   const images = imageAttachments(turn.verification_attachments).filter(image => image.expires_at * 1000 > Date.now());
@@ -1026,7 +1037,8 @@ function renderBrowserPermissions(check, turn, taskId) {
     return textNode("p", retrying ? "Retrying with the approved requests…"
       : "This batch was already approved. If no retry result is available, start a new inspection.", "muted");
   }
-  if (turn.turn_id !== state.task?.current_turn_id) return null;
+  if (turn.turn_id !== state.task?.current_turn_id)
+    return textNode("p", "This exchange has ended. Start a new inspection to review these requests.", "muted");
   if (state.task?.cancellation_requested)
     return textNode("p", "This exchange was stopped, so its requests can't be approved. Start a new inspection to review them.", "muted");
   const onlyDiagnostics = candidates.every(candidate => candidate.diagnostic);

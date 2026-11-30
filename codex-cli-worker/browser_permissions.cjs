@@ -13,6 +13,7 @@ const SENSITIVE = new RegExp(any(POLICY.sensitive_names), 'i');
 const CREDENTIAL = new RegExp(`bearer${POLICY.whitespace}|(?:${any(POLICY.credential_value_names)})${POLICY.whitespace}*[=:]`, 'i');
 const RESERVED_TYPE = new RegExp(`^(?:${any(POLICY.reserved_websocket_prefixes)})(?:/|$)`);
 const WRITE_WORDS = new Set(POLICY.write_words);
+const unavailable = reason => ({ status: 'unavailable', reason });
 
 /** Split a command or path into lowercase words at punctuation and camelCase. */
 function words(text) {
@@ -80,25 +81,20 @@ function rule(kind, value) {
   return { id, kind, request: snapshot };
 }
 
-/** Explain a held request or a constraint of the inspection. */
+/** Explain why a request without an approval rule cannot run. */
 function websocketBlockReason(message) {
   const type = message.type;
-  if (typeof type !== 'string') return 'Invalid request type. Approval is unavailable.';
+  if (typeof type !== 'string') return 'The request has an invalid type.';
   if (type === 'browser_mod/connect')
-    return 'Browser Mod can update stored browser details and attach a command channel. It needs separate support; approval is unavailable.';
+    return 'Browser Mod can update stored browser details and attach a command channel. The inspection browser needs separate support for it.';
   if (type === 'browser_mod' || type.startsWith('browser_mod/'))
-    return 'Browser Mod needs separate support for this inspection. Approval is unavailable.';
-  if (rule('websocket', message)) {
-    if (type === 'subscribe_events' && message.event_type === 'zha_event')
-      return 'Held for your approval. Home Assistant requires administrator access for this event stream and can reject it after approval.';
-    return 'Held for your approval. Review this exact request in the approval list if included.';
-  }
+    return 'The inspection browser needs separate support for Browser Mod.';
   if (type === 'auth' || type.startsWith('auth/'))
-    return 'Authentication changes and URL signing need separate support. Approval is unavailable.';
+    return 'Authentication changes and URL signing need separate support in the inspection browser.';
   if (type === 'camera/stream' || type === 'camera/webrtc' || type.startsWith('camera/webrtc/'))
-    return 'Camera streaming and signaling need separate support. Approval is unavailable.';
-  if (RESERVED_TYPE.test(type)) return 'This command is outside the inspection browser’s supported capabilities. Approval is unavailable.';
-  return 'Approval is unavailable for requests with unsupported formatting, oversized details, or credentials.';
+    return 'Camera streaming and signaling need separate support in the inspection browser.';
+  if (RESERVED_TYPE.test(type)) return 'The inspection browser does not support this command.';
+  return 'The request has unsupported formatting, oversized details, or credentials.';
 }
 
 /** Revalidate saved rules, including their fingerprint, at the enforcement boundary. */
@@ -126,12 +122,19 @@ class CommandTracker {
     this.unsubscribing = new Map();
   }
 
-  /** Track a request, or return why it cannot be forwarded unambiguously. */
-  accept(message) {
+  /** Return why a request cannot be forwarded without changing the connection state. */
+  refusal(message) {
     if (!Number.isSafeInteger(message.id) || message.id <= this.lastId) return 'invalid or reused request ID';
     if (this.pending.size >= this.limit) return 'too many unanswered requests';
     if (message.type === 'subscribe_condition' && this.conditionBudget.active >= this.conditionBudget.limit)
       return `too many active condition subscriptions (limit ${this.conditionBudget.limit})`;
+    return null;
+  }
+
+  /** Track a request, or return why it cannot be forwarded unambiguously. */
+  accept(message) {
+    const reason = this.refusal(message);
+    if (reason) return reason;
     this.lastId = message.id;
     this.pending.set(message.id, message.type);
     if (message.type === 'subscribe_condition') {
@@ -202,41 +205,54 @@ class BrowserPermissions {
     this.omitted = 0;
   }
 
-  /** Record one eligible blocked request without its request ID; credential-like fields make it ineligible. */
+  /** Match a grant or record one eligible request for the owner's review. */
   check(item, viewport, diagnostic = false) {
-    if (!item) return false;
-    if (this.grants.has(item.id)) { this.used.add(item.id); return true; }
+    if (this.grants.has(item.id)) {
+      this.used.add(item.id);
+      return { status: 'allowed' };
+    }
     const group = diagnostic ? this.diagnostics : this.candidates;
     let candidate = group.get(item.id);
     if (!candidate) {
-      if (group.size >= MAX_CANDIDATES) { this.omitted++; return false; }
+      if (group.size >= MAX_CANDIDATES) {
+        this.omitted++;
+        return unavailable('The capture reached the request review limit.');
+      }
       candidate = { ...item, count: 0, viewports: [] };
       if (diagnostic) candidate.diagnostic = true;
       group.set(item.id, candidate);
     }
     candidate.count++;
     if (viewport && !candidate.viewports.includes(viewport)) candidate.viewports.push(viewport);
-    return false;
+    return { status: 'held', id: item.id };
   }
 
-  /** Authorize one exact WebSocket request or the bounded map capability. */
+  /** Decide whether to forward, hold or refuse a WebSocket request. */
   message(message, viewport, diagnostic = false) {
-    if (!message || typeof message !== 'object' || Array.isArray(message)) return false;
+    if (!message || typeof message !== 'object' || Array.isArray(message)) return unavailable('The request must be an object.');
     const map = message.type === 'map_tiles/access_token' && Object.keys(message).every(key => ['id', 'type'].includes(key));
-    return this.check(map ? rule('map_tiles') : rule('websocket', message), viewport, diagnostic);
+    const item = map ? rule('map_tiles') : rule('websocket', message);
+    if (!item) return unavailable(websocketBlockReason(message));
+    const decision = this.check(item, viewport, diagnostic);
+    if (decision.status === 'held' && message.type === 'subscribe_events' && message.event_type === 'zha_event')
+      decision.reason = 'Home Assistant requires administrator access for this event stream.';
+    return decision;
   }
 
   /** Authorize same-origin GET/HEAD requests only; external and signed URLs stay blocked. */
   http(url, origin, method, viewport) {
-    if (url.origin !== origin || !['GET', 'HEAD'].includes(method) || /%|\\/.test(url.pathname)) return false;
+    if (url.origin !== origin) return unavailable('The inspection browser cannot approve external requests.');
+    if (!['GET', 'HEAD'].includes(method)) return unavailable('The inspection browser can approve only GET and HEAD requests.');
+    if (/%|\\/.test(url.pathname)) return unavailable('The resource path uses unsupported characters.');
     if (raster(url)) return this.check(rule('map_tiles'), viewport);
-    if (url.pathname.startsWith('/api/map_tiles/')) return false;
+    if (url.pathname.startsWith('/api/map_tiles/')) return unavailable('The inspection browser supports only valid raster tile requests.');
     const query = [...url.searchParams.entries()];
     // Malformed escapes decode to U+FFFD, so one grant would match several raw queries.
-    if (query.some(pair => pair.some(item => item.includes('�')))) return false;
+    if (query.some(pair => pair.some(item => item.includes('�')))) return unavailable('The query uses unsupported encoding.');
     // Stable key sorting preserves which repeated value a handler reads first.
     query.sort((a, b) => byCodeUnit(a[0], b[0]));
-    return this.check(rule('http', { method, path: url.pathname, query }), viewport);
+    const item = rule('http', { method, path: url.pathname, query });
+    return item ? this.check(item, viewport) : unavailable('The resource path or query falls outside the inspection browser’s approval rules.');
   }
 
   /** Return bounded evidence without including grants or any token values. */
@@ -248,4 +264,4 @@ class BrowserPermissions {
   }
 }
 
-module.exports = { BrowserPermissions, CommandTracker, LIMITS, POLICY, canonical, rule, validate, raster, writes, boundedResult, websocketBlockReason };
+module.exports = { BrowserPermissions, CommandTracker, LIMITS, POLICY, canonical, rule, validate, raster, writes, boundedResult };

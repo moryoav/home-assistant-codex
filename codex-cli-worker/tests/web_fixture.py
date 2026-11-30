@@ -243,6 +243,15 @@ def main():
                                        details="", question="", completed_at=server.utc_now())
                     if (reply or prompt).startswith("Inspect with blocked browser requests"):
                         server.update_task(task_id, verification=[permission_check()])
+                    if (reply or prompt).startswith("Inspect without available approvals"):
+                        check = permission_check(permission_rules)
+                        check.update(status="issues", findings=[
+                            {"kind": "policy", "message": "Camera streaming needs separate support in the inspection browser.",
+                             "count": 2, "viewports": ["desktop", "mobile"], "permission_status": "unavailable"},
+                            {"kind": "home_assistant", "message": "Home Assistant denied access for the read-only browser account.",
+                             "count": 1, "viewports": ["desktop"], "permission_status": "rejected"},
+                        ])
+                        server.update_task(task_id, verification=[check])
                 server.finish_activity(task_id)
                 server.active_task_runners.discard(task_id)
                 # The real runner starts the next queued message when it ends.

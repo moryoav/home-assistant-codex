@@ -20,12 +20,12 @@ def request_rule(kind="websocket", request=None):
     return {"id": hashlib.sha256(f"{kind}\n{snapshot}".encode()).hexdigest(), "kind": kind, "request": snapshot}
 
 
-def echo_controller(sent, candidates=(), delay=0):
+def echo_controller(sent, candidates=(), delay=0, findings=()):
     """Return a Popen stand-in whose controller reports the permissions it received."""
     original = subprocess.Popen
+    evidence = {"status": "issues", "screenshots": [], "permission_candidates": list(candidates), "findings": list(findings)}
     program = ("import sys,json,time; p=json.load(sys.stdin); time.sleep(%r); "
-               "print(json.dumps({'status':'issues','screenshots':[],'message':json.dumps(p['permissions']),"
-               "'permission_candidates':%s}))" % (delay, json.dumps(list(candidates))))
+               "print(json.dumps({**json.loads(%r),'message':json.dumps(p['permissions'])}))" % (delay, json.dumps(evidence)))
 
     def launch(_args, **kwargs):
         """Run the stand-in controller with the worker's real stdin and output transport."""
@@ -423,16 +423,21 @@ class BrowserPermissionTests(unittest.TestCase):
         self.start_agent_check()
         older = {key: value for key, value in self.session.items() if key != "installation_id"}
         sent = []
+        findings = [{"kind": "policy", "message": "WebSocket request", "permission_id": rule["id"]}
+                    for rule in [self.rules[0], hidden]]
         with patch.object(self.engine, "core", return_value=older), \
-             patch("verification.subprocess.Popen", side_effect=echo_controller(sent, candidates=self.rules)):
+             patch("verification.subprocess.Popen", side_effect=echo_controller(sent, candidates=self.rules, findings=findings[:1])):
             result = self.engine.run("chat", {"operation": "dashboard", "path": "/lovelace/home"})
         self.assertEqual(result["permission_candidates"], [])
         self.assertIn("Update the Codex integration", result["permission_review_unavailable"])
+        self.assertEqual(result["findings"][0]["permission_status"], "unavailable")
         with patch.object(self.engine, "core", return_value=self.session), \
-             patch("verification.subprocess.Popen", side_effect=echo_controller(sent, candidates=[*self.rules, hidden])):
+             patch("verification.subprocess.Popen", side_effect=echo_controller(sent, candidates=[*self.rules, hidden], findings=findings)):
             result = self.engine.run("chat", {"operation": "dashboard", "path": "/lovelace/home"})
         self.assertEqual(len(result["permission_candidates"]), 2)
         self.assertEqual(result["permission_candidates_omitted"], 1)
+        self.assertEqual([finding["permission_status"] for finding in result["findings"]], ["held", "unavailable"])
+        self.assertTrue(all("permission_id" not in finding for finding in result["findings"]))
 
     def test_one_off_grants_carry_into_later_retries(self):
         """Approving a request revealed by a retry keeps the requests approved before it."""

@@ -340,7 +340,12 @@ async function main() {
     assert(selected.some(item => JSON.parse(item.request).type === 'bubble_card_tools/read_module'));
     assert(pending.permission_candidates_omitted > 0);
     assert(!pending.permission_candidates.some(item => item.request.includes('subscribe_condition')));
-    assert(pending.blocked.some(item => item.includes('bubble_card_tools/read_module:') && item.includes('Held for your approval')));
+    for (const [name, kind] of [['bubble_card_tools/read_module', 'websocket'], ['map_tiles/access_token', 'map_tiles']]) {
+      const finding = pending.findings.find(item => item.message === `WebSocket ${name}`);
+      assert(selected.some(item => item.kind === kind && item.id === finding?.permission_id), JSON.stringify(finding));
+    }
+    assert(pending.findings.some(item => item.message.startsWith('WebSocket auth/sign_path') &&
+      item.message.includes('URL signing') && item.permission_status === 'unavailable'));
     assert(!JSON.stringify(pending).includes('private-map-access'));
     assert(!upstream.includes('bubble_card_tools/read_module'));
     assert(!upstream.includes('custom/dashboard_status'));
@@ -351,7 +356,7 @@ async function main() {
     assert.equal(granted.permissions_used.length, selected.length);
     assert(upstream.includes('bubble_card_tools/read_module'));
     assert(upstream.includes('custom/dashboard_status'));
-    assert(granted.errors.some(message => message.includes('call_service: unauthorized') && message.includes('Home Assistant denied access')));
+    assert(granted.findings.some(item => item.permission_status === 'rejected' && item.message.includes('call_service: unauthorized')));
     assert(upstream.includes('subscribe_condition'));
     assert(upstream.includes('map_tiles/access_token'));
     assert(!upstream.includes('auth/sign_path'));
@@ -376,24 +381,29 @@ async function main() {
     assert.equal(second.status, 'issues');
     assert(second.errors.some(error => error.includes('Custom element')));
     assert(second.errors.some(error => error.includes('HTTP 404')));
-    assert(second.blocked.some(item => item.startsWith('WebSocket call_service (light.turn_on):') && item.includes('Held for your approval')));
+    assert(second.findings.some(item => item.message === 'WebSocket call_service (light.turn_on)' && item.permission_id));
     assert(!second.blocked.some(item => item.includes('WebSocket knob_swipe_navigation/subscribe_rotations')));
-    assert(second.blocked.some(item => item.startsWith('WebSocket knob_swipe_navigation/navigation_result:') && item.includes('Held for your approval')));
-    assert(second.blocked.some(item => item.startsWith('WebSocket browser_mod/connect:') && item.includes('separate support')));
-    assert(second.blocked.some(item => item.startsWith('WebSocket subscribe_events (zha_event):') && item.includes('Held for your approval')));
-    assert(second.blocked.some(item => item.startsWith('WebSocket camera/stream:') && item.includes('Approval is unavailable')));
-    assert(second.blocked.some(item => item.startsWith('WebSocket recorder/clear_statistics:')));
-    assert(second.blocked.includes('WebSocket get_states (invalid or reused request ID): Approval is unavailable.'));
+    assert(second.findings.some(item => item.message === 'WebSocket knob_swipe_navigation/navigation_result' && item.permission_id));
+    assert(second.findings.some(item => item.message.startsWith('WebSocket browser_mod/connect.') &&
+      item.message.includes('separate support') && item.permission_status === 'unavailable'));
+    assert(second.findings.some(item => item.message.startsWith('WebSocket subscribe_events (zha_event).') &&
+      item.message.includes('requires administrator access') && item.permission_id));
+    assert(second.findings.some(item => item.message.startsWith('WebSocket camera/stream.') && item.permission_status === 'unavailable'));
+    assert(second.blocked.includes('WebSocket recorder/clear_statistics'));
+    assert(second.findings.some(item => item.message.includes('WebSocket get_states. invalid or reused request ID') &&
+      item.permission_status === 'unavailable'));
     assert.equal(requests.filter(url => url === '/api/states/sensor.id_refusal_explained').length, 2);
     assert.equal(requests.filter(url => url === '/api/states/sensor.connection_survived_reused_id').length, 2);
-    assert(second.blocked.includes('GET /unsafe-action.js'));
+    assert(second.findings.some(item => item.message === 'GET /unsafe-action.js' && item.permission_id));
+    assert(second.findings.some(item => item.message.startsWith('POST /api/services/light/turn_on') &&
+      item.permission_status === 'unavailable'));
     assert(!requests.includes('/unsafe-action.js'));
     assert(second.blocked.includes('GET /integration-b/other.mjs'));
     assert(second.blocked.includes('GET /integration-b/panel.mjs'));
     assert(!requests.includes('/integration-b/other.mjs'));
     assert(!requests.includes('/integration-b/panel.mjs?version=other'));
     assert.equal(second.findings.find(item => item.message === 'Fixture custom card error').count, 2);
-    assert(second.blocked.includes('Redirect /local/redirect.js'));
+    assert(second.findings.some(item => item.message.startsWith('Redirect /local/redirect.js') && item.permission_status === 'unavailable'));
     assert.equal(redirectedRequests, 0);
     assert(!upstream.slice(beforeBad).includes('call_service'));
     assert(!upstream.includes('browser_mod/connect'));
@@ -410,12 +420,12 @@ async function main() {
     const limited = await inspect(input);
     assert.equal(upstream.filter(type => type === 'subscribe_condition').length - beforeConditions, LIMITS.condition_subscriptions * 2,
       'cap active subscriptions after acknowledgement and release slots between viewports');
-    assert(limited.blocked.some(item => item.includes('too many active condition subscriptions') && item.includes('Approval is unavailable')));
+    assert(limited.findings.some(item => item.message.includes('too many active condition subscriptions') && item.permission_status === 'unavailable'));
     assert.deepEqual(limited.permission_candidates, []);
     fillConditions = false;
     deniedRead = true;
     const denied = await inspect(input);
-    assert(denied.errors.some(error => error.includes('Home Assistant get_states: unauthorized') && error.includes('Browser approval cannot change Home Assistant permissions')));
+    assert(denied.findings.some(item => item.message.includes('Home Assistant get_states: unauthorized') && item.permission_status === 'rejected'));
     assert.deepEqual(denied.permission_candidates, []);
     deniedRead = false;
     reject = true;

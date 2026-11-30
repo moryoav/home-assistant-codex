@@ -47,11 +47,10 @@ a guarantee of correct layout. API results distinguish `observed`, `passed`, and
 `failed`; browser results distinguish `captured`, `issues`, `unavailable`, and
 `disabled`. Problems stay visible even when the edit itself completes.
 Policy blocks limit what this browser can verify; they do not establish faults
-on a tablet or other browser where the dashboard is used. A policy block does
-not mean the request changes anything. Each blocked WebSocket request explains
-why it was refused and whether it can be reviewed for approval. Home Assistant
-access errors are reported separately; browser approval cannot change the
-permissions of the temporary read-only Home Assistant account.
+on a tablet or other browser where the dashboard is used. The findings explain
+which requests were held for approval and why approval is unavailable for others.
+If there is nothing to approve, the result says so. Home Assistant denials appear
+under Home Assistant errors and follow the temporary account's permissions.
 
 Built-in `state` and `numeric_state` condition subscriptions, including nested
 `and`, `or`, and `not` combinations, are allowed automatically. They read entity

@@ -125,6 +125,15 @@ async function task(page) {
     assert.equal(await clean.getByText('Optional diagnostic requests', {exact: true}).isVisible(), true);
     assert.equal(await clean.getByText('Review blocked browser requests', {exact: true}).count(), 0);
     assert.equal((await (await page.request.get(new URL('browser-permissions', base).href)).json()).permissions.length, 0);
+    await page.locator('#new-chat').click();
+    await page.locator('#message').fill('Inspect without available approvals');
+    await page.getByRole('button', {name: 'Send message', exact: true}).click();
+    const limited = page.locator('.verification-result.is-issues').last();
+    await limited.locator('summary').click();
+    assert.equal(await limited.getByText(/Camera streaming.*Approval unavailable/).isVisible(), true);
+    assert.equal(await limited.getByText(/read-only browser account.*Rejected by Home Assistant/).isVisible(), true);
+    assert.equal(await limited.getByText('No requests are available for approval for this capture.').isVisible(), true);
+    assert.equal(await limited.getByRole('button', {name: 'Allow selected and retry', exact: true}).count(), 0);
     assert.deepEqual(errors, []);
     console.log('PASS: batch selection, remembered/once decisions, fresh retry evidence, stale rejection, safe details, drafts, saved permissions after reload, revocation, mobile dark mode, and no page errors.');
   } finally { await browser.close(); }

@@ -43,7 +43,8 @@ grouped as resource failures, Home Assistant errors, dashboard errors, blocked
 actions, or blocked diagnostic logging/notifications. Script error findings
 include the source pathname, line and column and up to four locations from
 the error and its stack when available. Source URLs are stored without the
-host, credentials, query or fragment. Diagnostic write attempts
+host, credentials, query or fragment. When the report reaches its size limit,
+script locations are trimmed ahead of approval requests. Diagnostic write attempts
 remain blocked but do not alone mark a capture as having rendering issues.
 Capturing screenshots is evidence for visual review, not
 a guarantee of correct layout. API results distinguish `observed`, `passed`, and

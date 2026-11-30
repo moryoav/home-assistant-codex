@@ -180,6 +180,15 @@ function boundedResult(result) {
   result.errors = [];
   result.blocked = [];
   for (const shot of result.screenshots || []) delete shot.error_cards;
+  // Preserve complete reviewable requests ahead of optional script diagnostics.
+  if (!fits()) {
+    for (const finding of result.findings || [])
+      if (finding.script_locations?.length > 1) finding.script_locations.length = 1;
+  }
+  if (!fits()) {
+    for (const finding of result.findings || [])
+      if (finding.script_locations?.length) finding.script_locations = [];
+  }
   while (!fits() && result.permission_candidates?.length) {
     result.permission_candidates.pop();
     result.permission_candidates_omitted = (result.permission_candidates_omitted || 0) + 1;

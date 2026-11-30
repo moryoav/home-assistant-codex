@@ -165,6 +165,19 @@ assert.equal(new BrowserPermissions(allGrants).message({type: 'custom/get', inde
 const large = new BrowserPermissions();
 for (let index = 0; index < 16; index++) large.message({type: 'custom/get', index, payload: '"'.repeat(550)});
 assert.equal(large.evidence().permission_candidates.length, 16);
+const stacks = Array.from({length: 37}, (_, index) => ({
+  kind: 'dashboard',
+  message: 'Unspecified dashboard script error (Object)',
+  count: 1,
+  viewports: ['desktop'],
+  script_locations: Array.from({length: 4}, (_, frame) =>
+    ({pathname: `/local/${'a'.repeat(340)}-${index}.js`, line: frame + 1, column: 1})),
+}));
+const withStacks = boundedResult({status: 'issues', ...large.evidence(), findings: stacks});
+assert.equal(withStacks.permission_candidates.length, 16, 'stack frames must not crowd out complete requests');
+assert.equal(withStacks.findings.length, 37);
+assert(withStacks.findings.every(item => item.script_locations.length === 1), 'keep primary locations when they fit');
+assert(Buffer.byteLength(JSON.stringify(withStacks)) < 60 * 1024);
 const findings = Array.from({length: 40}, (_, index) => ({kind: 'dashboard', message: '\\'.repeat(297) + String(index), count: 2, viewports: ['desktop', 'mobile']}));
 const result = boundedResult({status: 'issues', ...large.evidence(), errors: findings.map(item => item.message), blocked: [], findings,
   screenshots: [{name: 'desktop', file: 'desktop.png', error_cards: findings.map(item => item.message)}, {name: 'mobile', file: 'mobile.png'}]});

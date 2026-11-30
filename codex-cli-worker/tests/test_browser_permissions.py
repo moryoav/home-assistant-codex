@@ -302,7 +302,20 @@ class BrowserPermissionTests(unittest.TestCase):
             with self.subTest(request=request):
                 rule = request_rule(request=request)
                 self.assertEqual(valid_rule(rule), rule)
-                self.assertEqual("warning" in describe(rule), request["type"] == "call_service")
+                self.assertEqual("warning" in describe(rule), request["type"] in {"call_service", "custom_tools/get_and_delete"})
+
+    def test_action_summary_shows_service_and_effective_targets(self):
+        """Named actions show their targets while the public label stays generic."""
+        request = {"type": "call_service", "domain": "light", "service": "turn_on",
+                   "service_data": {"entity_id": "light.old", "area_id": "kitchen"},
+                   "target": {"entity_id": ["light.counter", "light.sink"]}}
+        rule = request_rule(request=request)
+        item = describe(rule)
+        self.assertEqual(item["label"], "WebSocket call_service")
+        self.assertEqual(item["action"], "Run light.turn_on for light.counter, light.sink, kitchen")
+        self.assertEqual(item["description"], rule["request"])
+        self.assertIn("may change", item["warning"])
+        self.assertIn("warning", describe(request_rule(request={"type": "recorder/clear_statistics"})))
 
     def test_sensitive_reserved_and_malformed_rules_are_never_eligible(self):
         """Validation keeps inspection boundaries even with a correctly computed fingerprint."""

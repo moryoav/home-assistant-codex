@@ -34,27 +34,37 @@ async function task(page) {
     await page.goto(base);
     await page.locator('.chat-row').first().waitFor();
     const panel = await inspection(page);
-    const allow = panel.getByRole('button', {name: 'Allow selected and retry', exact: true});
+    const allow = panel.getByRole('button', {name: 'Allow for this capture', exact: true});
     assert.equal(await allow.isDisabled(), true);
-    assert.equal(await panel.getByText(/every matching request on desktop and mobile, including later retries/).isVisible(), true);
+    assert.equal(await panel.getByText(/Matching requests can run on desktop, mobile, and later retries/).isVisible(), true);
     await page.locator('#message').fill('Keep my unsent draft');
     await panel.getByRole('checkbox', {name: 'Select all resource requests', exact: true}).check();
     const module = panel.getByRole('checkbox', {name: 'WebSocket bubble_card_tools/read_module', exact: true});
     const preference = panel.getByRole('checkbox', {name: 'WebSocket frontend/set_user_data', exact: true});
+    const device = panel.getByRole('checkbox', {name: 'Run light.turn_on for light.hall', exact: true});
     const diagnostic = panel.getByText('Optional diagnostic requests', {exact: true});
     assert.equal(await diagnostic.locator('..').evaluate(node => node.open), false);
     await diagnostic.click();
-    const action = panel.getByRole('checkbox', {name: 'WebSocket call_service', exact: true});
+    const action = panel.getByRole('checkbox', {name: 'Run system_log.write', exact: true});
     assert.equal(await module.isChecked(), false);
     assert.equal(await preference.isChecked(), false);
+    assert.equal(await device.isChecked(), false);
     assert.equal(await action.isChecked(), false);
-    assert.equal(await panel.getByText('Potentially dangerous.', {exact: false}).isVisible(), true);
+    assert.match(await device.getAttribute('aria-describedby'), /^permission-warning-/);
+    assert.equal(await panel.getByText('Potentially dangerous.', {exact: false}).count(), 3);
+    assert.equal(await panel.getByText('The effects of this command depend on the integration.').isVisible(), true);
     assert.equal(await panel.getByText(/"name":"config\.yaml"/).isVisible(), true);
     await module.check();
     await preference.check();
+    await device.check();
     await action.check();
-    await panel.getByRole('checkbox', {name: 'Remember for this dashboard', exact: true}).check();
+    const remember = panel.getByRole('checkbox', {name: 'Remember for this dashboard', exact: true});
+    assert.equal(await remember.isChecked(), false);
     assert.equal(await allow.isEnabled(), true);
+    await remember.check();
+    const rememberAndRetry = panel.getByRole('button', {name: 'Remember and retry', exact: true});
+    assert.equal(await rememberAndRetry.isEnabled(), true);
+    assert.equal(await panel.getByText(/Remembered actions can run automatically/).isVisible(), true);
     const old = await task(page);
     const source = old.verification[0];
     assert.match(await panel.getByText(/<img src=x onerror/).textContent(), /<img src=x onerror/);
@@ -66,11 +76,11 @@ async function task(page) {
     if (await page.locator('body').evaluate(node => node.classList.contains('sidebar-open')))
       await page.locator('#close-sidebar').click();
     await page.waitForFunction(() => document.querySelector('#sidebar').getBoundingClientRect().right <= 0);
-    await allow.scrollIntoViewIfNeeded();
+    await rememberAndRetry.scrollIntoViewIfNeeded();
     assert.equal(await panel.evaluate(node => node.scrollWidth <= node.clientWidth), true);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.screenshot({path: path.join(output, 'browser-permissions-mobile.png'), fullPage: true, animations: 'disabled'});
-    await allow.click();
+    await rememberAndRetry.click();
     await page.getByText('Remembered for this dashboard:', {exact: false}).waitFor();
     assert.equal(await page.locator('#message').inputValue(), 'Keep my unsent draft');
     const updated = await task(page);
@@ -78,9 +88,9 @@ async function task(page) {
     assert.equal(updated.summary, old.summary);
     assert.equal(updated.verification.length, 2);
     assert.equal(updated.verification[1].status, 'captured');
-    assert.equal(updated.verification[1].permission_decision.approved.length, 4);
+    assert.equal(updated.verification[1].permission_decision.approved.length, 5);
     const saved = await (await page.request.get(new URL('browser-permissions', base).href)).json();
-    assert.equal(saved.permissions.length, 4);
+    assert.equal(saved.permissions.length, 5);
     const replay = await page.request.post(new URL(`tasks/${updated.task_id}/browser-permissions`, base).href, {
       data: {turn_id: updated.current_turn_id, check_id: source.check_id, candidate_ids: source.permission_candidates.map(item => item.id), remember: true},
     });
@@ -91,9 +101,9 @@ async function task(page) {
     await page.getByRole('button', {name: 'Open settings', exact: true}).click();
     const list = page.locator('#browser-permissions');
     await list.getByRole('button').first().waitFor();
-    assert.equal(await list.getByRole('button').count(), 4);
-    assert.equal(await list.getByText('Potentially dangerous.', {exact: false}).isVisible(), true);
-    for (let remaining = 4; remaining > 0; remaining--) {
+    assert.equal(await list.getByRole('button').count(), 5);
+    assert.equal(await list.getByText('Run light.turn_on for light.hall', {exact: true}).isVisible(), true);
+    for (let remaining = 5; remaining > 0; remaining--) {
       await list.getByRole('button').first().click();
       await page.waitForFunction(count => document.querySelectorAll('#browser-permissions button').length === count, remaining - 1);
     }
@@ -115,7 +125,8 @@ async function task(page) {
     await once.getByRole('checkbox', {name: 'Select all resource requests', exact: true}).check();
     await once.getByRole('checkbox', {name: 'WebSocket bubble_card_tools/read_module', exact: true}).check();
     await once.getByRole('checkbox', {name: 'WebSocket frontend/set_user_data', exact: true}).check();
-    await once.getByRole('button', {name: 'Allow selected and retry', exact: true}).click();
+    await once.getByRole('checkbox', {name: 'Run light.turn_on for light.hall', exact: true}).check();
+    await once.getByRole('button', {name: 'Allow for this capture', exact: true}).click();
     await page.getByText('Allowed for this inspection and its retries:', {exact: false}).waitFor();
     const single = await task(page);
     assert.equal(single.verification.at(-1).status, 'captured');
@@ -133,7 +144,7 @@ async function task(page) {
     assert.equal(await limited.getByText(/Camera streaming.*Approval unavailable/).isVisible(), true);
     assert.equal(await limited.getByText(/read-only browser account.*Rejected by Home Assistant/).isVisible(), true);
     assert.equal(await limited.getByText('No requests are available for approval for this capture.').isVisible(), true);
-    assert.equal(await limited.getByRole('button', {name: 'Allow selected and retry', exact: true}).count(), 0);
+    assert.equal(await limited.getByRole('button', {name: 'Allow for this capture', exact: true}).count(), 0);
     assert.deepEqual(errors, []);
     console.log('PASS: batch selection, remembered/once decisions, fresh retry evidence, stale rejection, safe details, drafts, saved permissions after reload, revocation, mobile dark mode, and no page errors.');
   } finally { await browser.close(); }

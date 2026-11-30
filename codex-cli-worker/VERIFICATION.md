@@ -88,7 +88,7 @@ screenshots. Matching devices can add images beyond the two browser viewports.
 
 After an inspection, open its verification result and choose requests under
 **Review blocked browser requests**. Review the exact details and select the
-requests to allow, then choose **Allow selected and retry**. Select WebSocket
+requests to allow, then choose **Allow for this capture**. Select WebSocket
 requests individually. **Select all resource requests** covers HTTP and map tiles.
 Unselected requests stay blocked. **Keep blocked** closes the result without
 granting access. A batch is available only for the current exchange after tasks
@@ -109,7 +109,7 @@ applies to that retry and to later retries in the same exchange, so requests
 that depend on each other can be approved one batch at a time. Active one-off
 grants stay in worker memory and expire when the worker restarts. Chat files
 retain the approval history, but cannot grant access when restored. Select
-**Remember for this dashboard** to reuse the selected permissions in later
+**Remember for this dashboard** and choose **Remember and retry** to reuse the selected permissions in later
 captures of that view; a trailing slash in the path doesn't matter. Saved
 permissions survive worker and Home Assistant restarts and are bound to the Core
 installation identity (the integration's browser user) and Core origin. Moving
@@ -134,6 +134,8 @@ you to update the integration before requests can be approved.
 
 Dashboard reads on the automatic list run immediately. The browser holds other
 reviewable WebSocket requests for the owner. The command name needs no read prefix.
+The review names recognizable actions and targets, and warns when a command may
+change state. The effects of other WebSocket commands depend on the integration.
 Approved requests run as the inspection account. Home Assistant still checks that
 account's permissions, and custom handlers can have side effects. Exceptions also
 cover exact same-origin GET/HEAD resources and query parameters. Changing the

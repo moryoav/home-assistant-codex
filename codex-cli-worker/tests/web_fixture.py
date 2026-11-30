@@ -60,6 +60,8 @@ def main():
         permission_requests = [
             ("websocket", {"type": "bubble_card_tools/read_module", "name": "config.yaml"}),
             ("websocket", {"type": "frontend/set_user_data", "key": "sidebar", "value": []}),
+            ("websocket", {"type": "call_service", "domain": "light", "service": "turn_on",
+                           "target": {"entity_id": "light.hall"}}),
             ("map_tiles", {"type": "map_tiles/raster"}),
             ("websocket", {"type": "call_service", "domain": "system_log", "service": "write",
                            "service_data": {"message": "<img src=x onerror=alert(1)>"}}),

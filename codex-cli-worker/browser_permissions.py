@@ -119,6 +119,31 @@ def valid_rule(value):
     return {"id": identifier, "kind": kind, "request": snapshot}
 
 
+def _describe_service(request):
+    """Name a service and its standard Home Assistant targets for the owner."""
+    domain, service = request.get("domain"), request.get("service")
+    if not all(isinstance(part, str) and re.fullmatch(r"[a-z0-9_]{1,80}", part) for part in (domain, service)):
+        return "Call a Home Assistant service"
+    # Core adds explicit target fields on top of service_data before calling the service.
+    values = {}
+    for field in ("service_data", "target"):
+        if isinstance(request.get(field), dict):
+            values.update(request[field])
+    targets = []
+    for field in ("entity_id", "device_id", "area_id", "floor_id", "label_id"):
+        items = values.get(field, [])
+        if isinstance(items, str):
+            items = [items]
+        if isinstance(items, list):
+            targets.extend(value for value in items if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_.-]{1,80}", value))
+    name = f"Run {domain}.{service}"
+    if targets:
+        name += f" for {', '.join(targets[:4])}"
+        if len(targets) > 4:
+            name += f" and {len(targets) - 4} more targets"
+    return name
+
+
 def describe(rule):
     """Return a readable label and the complete, already-validated request."""
     request = json.loads(rule["request"])
@@ -126,9 +151,17 @@ def describe(rule):
         return {"label": "Load raster map tiles", "description": "Allows the map-only token and validated raster tile images. The token stays outside page scripts."}
     if rule["kind"] == "http":
         return {"label": f"{request['method']} {request['path']}", "description": rule["request"]}
-    result = {"label": f"WebSocket {request['type']}", "description": rule["request"]}
-    if request["type"] in POLICY["websocket_action_types"]:
-        result["warning"] = "This request can change Home Assistant state or control a device."
+    name = request["type"]
+    result = {"label": f"WebSocket {name}", "description": rule["request"]}
+    if name in POLICY["websocket_action_types"] or writes(name):
+        result["warning"] = "This request may change Home Assistant data or control a device."
+    if name == "call_service":
+        result["action"] = _describe_service(request)
+    elif name == "execute_script":
+        result["action"] = "Run a Home Assistant script sequence"
+    elif name == "fire_event":
+        event = request.get("event_type")
+        result["action"] = f"Fire the {event} event" if isinstance(event, str) and TYPE.fullmatch(event) else "Fire a Home Assistant event"
     return result
 
 

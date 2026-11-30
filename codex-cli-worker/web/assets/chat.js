@@ -1045,13 +1045,14 @@ function renderBrowserPermissions(check, turn, taskId) {
   const panel = textNode(onlyDiagnostics ? "details" : "div", "", "browser-permission-review");
   panel.append(onlyDiagnostics ? textNode("summary", "Optional diagnostic requests")
     : textNode("h4", "Review blocked browser requests"));
-  panel.append(textNode("p", "Any approved command can have side effects. Approval covers every matching request on desktop and mobile, including later retries of this inspection."));
+  panel.append(textNode("p", "Approving starts a fresh capture. Matching requests can run on desktop, mobile, and later retries of this inspection."));
   const fields = document.createElement("fieldset");
   fields.append(textNode("legend", `Additional access for ${check.path}`));
   const diagnostics = textNode("details", "", "browser-permission-details");
   diagnostics.append(textNode("summary", "Optional diagnostic requests"));
   const boxes = [];
   const bulk = [];
+  const actionBoxes = [];
   const selectLabel = textNode("label", "", "browser-permission-choice");
   const selectAll = document.createElement("input");
   selectAll.type = "checkbox";
@@ -1064,14 +1065,21 @@ function renderBrowserPermissions(check, turn, taskId) {
     box.type = "checkbox";
     box.value = candidate.id;
     boxes.push(box);
-    label.append(box, textNode("span", candidate.label));
+    label.append(box, textNode("span", candidate.action || candidate.label));
+    item.append(label);
+    if (candidate.warning || candidate.kind === "websocket") {
+      const warning = candidate.warning
+        ? textNode("p", `Potentially dangerous. ${candidate.warning}`)
+        : textNode("p", "The effects of this command depend on the integration.", "muted");
+      warning.id = `permission-warning-${check.check_id}-${candidate.id}`;
+      box.setAttribute("aria-describedby", warning.id);
+      item.append(warning);
+      if (candidate.warning) actionBoxes.push(box);
+    }
     const details = textNode("details", "", "browser-permission-details");
     details.open = true;
     details.append(textNode("summary", "Request details"), textNode("pre", candidate.description));
-    item.append(label, details);
-    if (candidate.warning) {
-      item.append(textNode("p", `Potentially dangerous. ${candidate.warning}`));
-    }
+    item.append(details);
     if (candidate.kind !== "websocket") bulk.push(box);
     (candidate.diagnostic && !onlyDiagnostics ? diagnostics : fields).append(item);
   }
@@ -1080,9 +1088,11 @@ function renderBrowserPermissions(check, turn, taskId) {
   const remember = document.createElement("input");
   remember.type = "checkbox";
   rememberLabel.append(remember, textNode("span", "Remember for this dashboard"));
-  fields.append(rememberLabel);
+  const rememberWarning = textNode("p", "Remembered actions can run automatically in future captures of this dashboard.");
+  rememberWarning.id = `permission-remember-${check.check_id}`;
+  fields.append(rememberLabel, rememberWarning);
   const actions = textNode("div", "", "browser-permission-actions");
-  const allow = textNode("button", "Allow selected and retry");
+  const allow = textNode("button", "Allow for this capture");
   allow.type = "button";
   const keep = textNode("button", "Keep blocked", "subtle");
   keep.type = "button";
@@ -1103,9 +1113,14 @@ function renderBrowserPermissions(check, turn, taskId) {
     selectAll.checked = selected === bulk.length;
     selectAll.indeterminate = selected > 0 && selected < bulk.length;
     allow.disabled = busy || !boxes.some(box => box.checked);
+    allow.textContent = remember.checked ? "Remember and retry" : "Allow for this capture";
+    rememberWarning.hidden = !remember.checked || !actionBoxes.some(box => box.checked);
+    if (rememberWarning.hidden) remember.removeAttribute("aria-describedby");
+    else remember.setAttribute("aria-describedby", rememberWarning.id);
   };
   selectAll.onchange = () => { for (const box of bulk) box.checked = selectAll.checked; update(); };
   for (const box of boxes) box.onchange = update;
+  remember.onchange = update;
   update();
   allow.onclick = async () => {
     const generation = state.generation;
@@ -1148,7 +1163,7 @@ async function loadBrowserPermissions() {
     for (const permission of permissions) {
       const row = textNode("div", "", "saved-browser-permission");
       const info = textNode("div", "", "saved-browser-permission-info");
-      info.append(textNode("strong", permission.label), textNode("p", permission.path));
+      info.append(textNode("strong", permission.action || permission.label), textNode("p", permission.path));
       if (permission.warning) info.append(textNode("p", `Potentially dangerous. ${permission.warning}`));
       const details = textNode("details", "", "browser-permission-details");
       details.append(textNode("summary", "Request details"), textNode("pre", permission.description));

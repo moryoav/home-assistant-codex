@@ -1,7 +1,7 @@
 // A bounded, observational HA browser. No click, evaluate, or arbitrary URL tool.
 const { chromium } = require('playwright-core');
 const { ResourcePolicy, createExternalFetcher } = require('./browser_resources.cjs');
-const { BrowserPermissions, CommandTracker, LIMITS, raster, boundedResult, websocketBlockReason } = require('./browser_permissions.cjs');
+const { BrowserPermissions, CommandTracker, LIMITS, raster, boundedResult } = require('./browser_permissions.cjs');
 
 const READ_MESSAGES = new Set([
   'get_config', 'get_states', 'get_services', 'auth/current_user', 'supported_features',
@@ -97,6 +97,40 @@ function allowRequest(url, origin, method, dashboardPath) {
     || url.pathname === '/';
 }
 
+/** Take the pathname only. Source URLs can carry credentials and signed query parameters. */
+function scriptPath(value) {
+  try {
+    const url = new URL(value);
+    if (['http:', 'https:'].includes(url.protocol) && url.pathname.length <= LIMITS.path_length)
+      return url.pathname;
+  } catch (_) { /* The browser may omit a URL or supply an opaque location. */ }
+  return null;
+}
+
+/** Keep only a validated pathname and one-based coordinates for each frame. */
+function scriptLocation(url, line, column) {
+  const pathname = scriptPath(url);
+  if (!pathname || !Number.isSafeInteger(line) || line < 1 || !Number.isSafeInteger(column) || column < 1)
+    return null;
+  return { pathname, line, column };
+}
+
+/** Keep the reported source plus up to four distinct source locations in total. */
+function scriptLocations(location, stack = '') {
+  const first = scriptLocation(location.url, location.line + 1, location.column + 1);
+  const locations = first ? [first] : [];
+  if (typeof stack !== 'string') return locations;
+  for (const row of stack.slice(0, 8192).split('\n')) {
+    const frame = /^at (?:[^(]*\()?(https?:\/\/\S+):(\d+):(\d+)\)?$/i.exec(row.trim());
+    if (!frame) continue;
+    const next = scriptLocation(frame[1], Number(frame[2]), Number(frame[3]));
+    if (next && !locations.some(item => item.pathname === next.pathname && item.line === next.line && item.column === next.column))
+      locations.push(next);
+    if (locations.length >= 4) break;
+  }
+  return locations;
+}
+
 /**
  * Load a Home Assistant dashboard in headless Chromium at a desktop and a
  * mobile size and save a screenshot of each. Requests and WebSocket messages
@@ -133,8 +167,6 @@ async function inspect(input) {
   const blockedURLs = new Set();
   /** Name a resource by its path, preceded by the host when it is external. */
   const resourceLabel = url => `${url.origin === origin ? '' : url.host}${url.pathname}`;
-  /** Turn an error text that says nothing by itself into a readable message. */
-  const scriptError = text => text.length <= 3 || text === 'Object' ? `Unspecified dashboard script error (${text})` : text;
   let stage = 'launch';
   let browser, activePage, activeViewport;
   /**
@@ -143,21 +175,37 @@ async function inspect(input) {
    * are cut to 300 characters; past 40 different findings, new ones are only
    * counted as omitted.
    */
-  const add = (list, value, kind = list === errors ? 'dashboard' : 'policy') => {
-    const message = String(value).slice(0, 300), key = `${kind}:${message}`;
+  const add = (list, value, kind = list === errors ? 'dashboard' : 'policy', details = {}) => {
+    const message = String(value).slice(0, 300);
+    const key = JSON.stringify([kind, message, details]);
     let finding = findings.get(key);
     if (!finding) {
       if (findings.size >= 40) { omitted++; return; }
-      finding = {kind, message, count: 0, viewports: []}; findings.set(key, finding);
+      finding = {kind, message, count: 0, viewports: [], ...details}; findings.set(key, finding);
       if (list && !list.includes(message)) list.push(message);
     }
     finding.count++;
     if (activeViewport && !finding.viewports.includes(activeViewport.name)) finding.viewports.push(activeViewport.name);
   };
+  /** Report the decision that kept a request from reaching Home Assistant. */
+  const reportBlocked = (label, decision, kind = 'policy') => {
+    const message = decision.reason ? `${label}. ${decision.reason}` : label;
+    // The worker confirms whether the candidate made it into the final review list.
+    // Group optional diagnostics so repeated log variants don't crowd out other findings.
+    const details = decision.status !== 'held' ? { permission_status: 'unavailable' }
+      : kind === 'diagnostic' ? {} : { permission_id: decision.id };
+    add(kind === 'diagnostic' ? null : blocked, message, kind, details);
+  };
+  /** Store sanitized error text and frame locations instead of a raw stack. */
+  const addScriptError = (text, locations) => {
+    const safe = text.replace(/https?:\/\/\S+/gi, url => scriptPath(url) || '[URL]');
+    const message = safe.length <= 3 || safe === 'Object' ? `Unspecified dashboard script error (${safe})` : safe;
+    add(errors, message, 'dashboard', { script_locations: locations });
+  };
   /** Return the errors, blocked items, and findings gathered so far. */
   const evidence = () => ({errors, blocked, findings: [...findings.values()], findings_omitted: omitted, ...permissions.evidence()});
   const policyNote = () => blocked.length
-    ? ' Inspection policy blocks limit this capture. A blocked request is not necessarily a write or a fault on another device. Each WebSocket block explains whether approval is available.' : '';
+    ? ' Some requests could not run in the inspection browser. See the findings for details.' : '';
   try {
     browser = await chromium.launch({
       executablePath: process.env.HA_BROWSER_EXECUTABLE || '/usr/bin/chromium-browser',
@@ -172,6 +220,11 @@ async function inspect(input) {
     });
     stage = 'context';
     const context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
+    context.on('weberror', event => {
+      if (event.page() !== activePage) return;
+      const error = event.error();
+      addScriptError(error.message, scriptLocations(event.location(), error.stack));
+    });
     // Intercepted documents need explicit local access on recent Chromium.
     // Authenticated HTTP and WebSocket traffic remains restricted to Core.
     stage = 'permissions';
@@ -189,11 +242,13 @@ async function inspect(input) {
           return route.abort('blockedbyclient').catch(() => {});
         }
       }
-      if (!allowRequest(url, origin, req.method(), input.path) && !policy.local(url, req.method(), req.resourceType()) &&
-          !permissions.http(url, origin, req.method(), activeViewport?.name)) {
-        add(blocked, `${req.method()} ${resourceLabel(url)}`, 'resource');
-        if (blockedURLs.size < 256) blockedURLs.add(url.href);
-        return route.abort('blockedbyclient').catch(() => {});
+      if (!allowRequest(url, origin, req.method(), input.path) && !policy.local(url, req.method(), req.resourceType())) {
+        const decision = permissions.http(url, origin, req.method(), activeViewport?.name);
+        if (decision.status !== 'allowed') {
+          reportBlocked(`${req.method()} ${resourceLabel(url)}`, decision, 'resource');
+          if (blockedURLs.size < 256) blockedURLs.add(url.href);
+          return route.abort('blockedbyclient').catch(() => {});
+        }
       }
       // Fetch without redirects: Playwright does not re-route redirect hops.
       const headers = { ...req.headers() };
@@ -214,7 +269,7 @@ async function inspect(input) {
       try {
         response = await route.fetch({ url: fetchURL.href, headers, maxRedirects: 0, timeout: 15000 });
         if (response.status() >= 300 && response.status() < 400) {
-          add(blocked, `Redirect ${url.pathname}`, 'resource');
+          reportBlocked(`Redirect ${url.pathname}`, { status: 'unavailable', reason: 'The inspection browser does not follow redirects.' }, 'resource');
           if (blockedURLs.size < 256) blockedURLs.add(url.href);
           return await route.abort('blockedbyclient');
         }
@@ -234,6 +289,7 @@ async function inspect(input) {
       const url = new URL(route.url());
       if (url.host !== new URL(origin).host || url.pathname !== '/api/websocket' ||
           url.protocol !== (origin.startsWith('https:') ? 'wss:' : 'ws:')) {
+        reportBlocked(`WebSocket ${resourceLabel(url)}`, { status: 'unavailable', reason: 'The inspection browser can connect only to the Home Assistant WebSocket API.' });
         route.close().catch(() => {}); return;
       }
       // Open Core's socket here in Node. Playwright's connectToServer() opens it
@@ -259,14 +315,6 @@ async function inspect(input) {
         add(errors, `Dashboard connection closed: ${reason}`, kind);
         route.close({ code: 4008, reason: 'Blocked by dashboard verification' }).catch(() => {});
         try { upstream.close(); } catch (_) { /* Already closing. */ }
-      };
-      /** Answer a refused request the way Core answers an error, without forwarding it. */
-      const refuse = (message, reason, code = 'unauthorized') => {
-        const explanation = `${reason}. Approval is unavailable.`;
-        add(blocked, `WebSocket ${String(message.type)} (${reason}): Approval is unavailable.`, 'policy');
-        if (Number.isInteger(message.id)) route.send(JSON.stringify({
-          id: message.id, type: 'result', success: false, error: { code, message: `Blocked by dashboard verification: ${explanation}` },
-        }));
       };
       upstream.addEventListener('open', () => {
         for (const data of pending.splice(0)) upstream.send(data);
@@ -304,9 +352,12 @@ async function inspect(input) {
           if (message.type === 'result' && message.success &&
               ['lovelace/resources', 'lovelace/resources/list'].includes(type) && Array.isArray(message.result))
             for (const resource of message.result.slice(0, 256)) policy.register(resource?.url);
-          if (message.type === 'result' && message.success === false)
-            add(errors, `Home Assistant ${type || 'request'}: ${message.error?.code || 'error'}${message.error?.code === 'unauthorized'
-              ? '. Home Assistant denied access for the read-only browser account. Browser approval cannot change Home Assistant permissions.' : ''}`, 'home_assistant');
+          if (message.type === 'result' && message.success === false) {
+            const denied = message.error?.code === 'unauthorized';
+            add(errors, `Home Assistant ${type || 'request'}: ${message.error?.code || 'error'}${denied
+              ? '. Home Assistant denied access for the read-only browser account.' : ''}`, 'home_assistant',
+            denied ? { permission_status: 'rejected' } : {});
+          }
           commands.settle(message);
         }
         route.send(outgoing);
@@ -327,26 +378,32 @@ async function inspect(input) {
           /^[a-z_]+$/.test(message.domain) && /^[a-z_]+$/.test(message.service)
           ? `${message.domain}.${message.service}` : '';
         const diagnostic = ['system_log.write', 'persistent_notification.create'].includes(service);
-        const automatic = authenticated && allowMessage(message);
         if (message.type === 'auth' && !authenticated) {
           authenticated = true;
           toCore(JSON.stringify({ type: 'auth', access_token: input.access_token }));
-        } else if (authenticated && (automatic || permissions.message(message, activeViewport?.name, diagnostic))) {
-          // Core requires increasing request IDs, so each response correlates
-          // with exactly one request, including map token responses.
-          const refused = commands.accept(message);
-          if (refused) return refuse(message, refused, refused.includes('ID') ? 'id_reuse' : 'unauthorized');
+          return;
+        }
+        // Only offer requests that can be forwarded with this connection's ID and resource limits.
+        const refusal = authenticated ? commands.refusal(message) : 'The dashboard must connect to Home Assistant first';
+        const automatic = !refusal && allowMessage(message);
+        const decision = refusal ? { status: 'unavailable', reason: `${refusal}.` }
+          : automatic ? { status: 'allowed' } : permissions.message(message, activeViewport?.name, diagnostic);
+        if (decision.status === 'allowed') {
+          commands.accept(message);
           // Forward the parsed fields used for exact approval matching.
           toCore(automatic ? String(raw) : JSON.stringify(message));
-        } else {
-          const reason = websocketBlockReason(message);
-          add(diagnostic ? null : blocked, `WebSocket ${String(message.type)}${service ? ` (${service})` : message.event_type ? ` (${message.event_type})` : ''}: ${reason}`,
-            diagnostic ? 'diagnostic' : 'policy');
-          if (Number.isInteger(message.id)) route.send(JSON.stringify({
-            id: message.id, type: 'result', success: false,
-            error: { code: 'unauthorized', message: `Blocked by dashboard verification: ${reason}` },
-          }));
+          return;
         }
+        const type = typeof message.type === 'string' && /^[a-z0-9_/]{1,160}$/.test(message.type) ? message.type : 'request';
+        const event = type === 'subscribe_events' && typeof message.event_type === 'string' &&
+          /^[a-z0-9_.-]{1,80}$/.test(message.event_type) ? message.event_type : '';
+        const target = service || event;
+        reportBlocked(`WebSocket ${type}${target ? ` (${target})` : ''}`, decision, diagnostic ? 'diagnostic' : 'policy');
+        const explanation = decision.status === 'held' ? 'This request needs approval.' : `${decision.reason} Approval is unavailable.`;
+        if (Number.isInteger(message.id)) route.send(JSON.stringify({
+          id: message.id, type: 'result', success: false,
+          error: { code: refusal?.includes('ID') ? 'id_reuse' : 'unauthorized', message: `Blocked by dashboard verification: ${explanation}` },
+        }));
       });
     });
     // The frontend sees only a placeholder. The controller substitutes the real
@@ -375,9 +432,8 @@ async function inspect(input) {
         if (text.startsWith('Failed to load resource:')) return;
         if (/Blocked by dashboard verification/.test(text) && /system log|notification/i.test(text))
           add(null, 'Dashboard diagnostic logging or notification was blocked', 'diagnostic');
-        else add(errors, scriptError(text));
+        else addScriptError(text, scriptLocations(msg.location()));
       });
-      page.on('pageerror', error => add(errors, scriptError(error.message)));
       page.on('requestfailed', req => {
         if (!blockedURLs.has(req.url()))
           add(errors, `Resource failed ${resourceLabel(new URL(req.url()))}: ${req.failure()?.errorText || 'network error'}`, 'resource');
@@ -385,7 +441,10 @@ async function inspect(input) {
       page.on('response', response => {
         if (response.status() >= 400) {
           const url = new URL(response.url());
-          add(errors, `HTTP ${response.status()} ${resourceLabel(url)}`, url.origin === origin && url.pathname.startsWith('/api/') ? 'home_assistant' : 'resource');
+          const fromCore = url.origin === origin && url.pathname.startsWith('/api/');
+          const denied = fromCore && [401, 403].includes(response.status());
+          add(errors, `HTTP ${response.status()} ${resourceLabel(url)}`, fromCore ? 'home_assistant' : 'resource',
+            denied ? { permission_status: 'rejected' } : {});
         }
       });
       stage = 'navigation';

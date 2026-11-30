@@ -60,6 +60,8 @@ def main():
         permission_requests = [
             ("websocket", {"type": "bubble_card_tools/read_module", "name": "config.yaml"}),
             ("websocket", {"type": "frontend/set_user_data", "key": "sidebar", "value": []}),
+            ("websocket", {"type": "call_service", "domain": "light", "service": "turn_on",
+                           "target": {"entity_id": "light.hall"}}),
             ("map_tiles", {"type": "map_tiles/raster"}),
             ("websocket", {"type": "call_service", "domain": "system_log", "service": "write",
                            "service_data": {"message": "<img src=x onerror=alert(1)>"}}),
@@ -243,6 +245,22 @@ def main():
                                        details="", question="", completed_at=server.utc_now())
                     if (reply or prompt).startswith("Inspect with blocked browser requests"):
                         server.update_task(task_id, verification=[permission_check()])
+                    if (reply or prompt).startswith(("Inspect without available approvals", "Inspect with only a Home Assistant denial")):
+                        check = permission_check(permission_rules)
+                        findings = [{"kind": "home_assistant", "message": "Home Assistant denied access for the read-only browser account.",
+                                     "count": 1, "viewports": ["desktop"], "permission_status": "rejected"}]
+                        if (reply or prompt).startswith("Inspect without available approvals"):
+                            findings.extend([
+                                {"kind": "policy", "message": "Camera streaming needs separate support in the inspection browser.",
+                                 "count": 2, "viewports": ["desktop", "mobile"], "permission_status": "unavailable"},
+                                {"kind": "dashboard", "message": "Unspecified dashboard script error (Object)",
+                                 "count": 1, "viewports": ["desktop"],
+                                 "script_locations": [{"pathname": "/local/card.js", "line": 18, "column": 9}]},
+                                {"kind": "dashboard", "message": "Unspecified dashboard script error (Object)",
+                                 "count": 1, "viewports": ["desktop"], "script_locations": []},
+                            ])
+                        check.update(status="issues", findings=findings)
+                        server.update_task(task_id, verification=[check])
                 server.finish_activity(task_id)
                 server.active_task_runners.discard(task_id)
                 # The real runner starts the next queued message when it ends.

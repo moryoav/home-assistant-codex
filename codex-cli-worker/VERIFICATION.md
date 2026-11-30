@@ -40,18 +40,21 @@ long-lived token is needed. These tools do not need the optional `HA_TOKEN` sett
 Browser results include console errors, failed HTTP responses, blocked requests,
 and visible error cards. Repeated findings include counts and affected viewports,
 grouped as resource failures, Home Assistant errors, dashboard errors, blocked
-actions, or blocked diagnostic logging/notifications. Diagnostic write attempts
+actions, or blocked diagnostic logging/notifications. Script error findings
+include the source pathname, line and column and up to four locations from
+the error and its stack when available. Source URLs are stored without the
+host, credentials, query or fragment. When the report reaches its size limit,
+script locations are trimmed ahead of approval requests. Diagnostic write attempts
 remain blocked but do not alone mark a capture as having rendering issues.
 Capturing screenshots is evidence for visual review, not
 a guarantee of correct layout. API results distinguish `observed`, `passed`, and
 `failed`; browser results distinguish `captured`, `issues`, `unavailable`, and
 `disabled`. Problems stay visible even when the edit itself completes.
 Policy blocks limit what this browser can verify; they do not establish faults
-on a tablet or other browser where the dashboard is used. A policy block does
-not mean the request changes anything. Each blocked WebSocket request explains
-why it was refused and whether it can be reviewed for approval. Home Assistant
-access errors are reported separately; browser approval cannot change the
-permissions of the temporary read-only Home Assistant account.
+on a tablet or other browser where the dashboard is used. The findings explain
+which requests were held for approval and why approval is unavailable for others.
+If there is nothing to approve, the result says so. Home Assistant denials appear
+under Home Assistant errors and follow the temporary account's permissions.
 
 Built-in `state` and `numeric_state` condition subscriptions, including nested
 `and`, `or`, and `not` combinations, are allowed automatically. They read entity
@@ -89,7 +92,7 @@ screenshots. Matching devices can add images beyond the two browser viewports.
 
 After an inspection, open its verification result and choose requests under
 **Review blocked browser requests**. Review the exact details and select the
-requests to allow, then choose **Allow selected and retry**. Select WebSocket
+requests to allow, then choose **Allow for this capture**. Select WebSocket
 requests individually. **Select all resource requests** covers HTTP and map tiles.
 Unselected requests stay blocked. **Keep blocked** closes the result without
 granting access. A batch is available only for the current exchange after tasks
@@ -110,7 +113,7 @@ applies to that retry and to later retries in the same exchange, so requests
 that depend on each other can be approved one batch at a time. Active one-off
 grants stay in worker memory and expire when the worker restarts. Chat files
 retain the approval history, but cannot grant access when restored. Select
-**Remember for this dashboard** to reuse the selected permissions in later
+**Remember for this dashboard** and choose **Remember and retry** to reuse the selected permissions in later
 captures of that view; a trailing slash in the path doesn't matter. Saved
 permissions survive worker and Home Assistant restarts and are bound to the Core
 installation identity (the integration's browser user) and Core origin. Moving
@@ -135,6 +138,8 @@ you to update the integration before requests can be approved.
 
 Dashboard reads on the automatic list run immediately. The browser holds other
 reviewable WebSocket requests for the owner. The command name needs no read prefix.
+The review names recognizable actions and targets, and warns when a command may
+change state. The effects of other WebSocket commands depend on the integration.
 Approved requests run as the inspection account. Home Assistant still checks that
 account's permissions, and custom handlers can have side effects. Exceptions also
 cover exact same-origin GET/HEAD resources and query parameters. Changing the

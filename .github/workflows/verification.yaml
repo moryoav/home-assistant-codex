@@ -63,6 +63,21 @@ jobs:
           node codex-cli-worker/tests/browser_copy.cjs
           node codex-cli-worker/tests/browser_permissions_ui.cjs
 
+  supervisor-socket:
+    name: Supervisor socket (Core 2026.12.0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Install Core and its Supervisor client
+        run: python -m pip install homeassistant==2026.12.0 aiohasupervisor==0.11.0
+      - name: Test discovery and Core logs over the Unix socket
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python codex-cli-worker/tests/ha/supervisor_socket_check.py
+
   container:
     name: Container (${{ matrix.arch }})
     strategy:

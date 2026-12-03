@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.86
+
+- Fixed the deprecated Supervisor API token warning in Home Assistant 2026.12. The Codex integration uses Home Assistant's managed Supervisor connection for worker discovery and Core diagnostic logs.
+
+Update the Codex integration to **0.1.86** for this fix.
+
 ## 0.1.85
 
 - Explained which dashboard requests are held for approval, unavailable in the inspection browser, or rejected by Home Assistant. Showed when there are no requests to approve.

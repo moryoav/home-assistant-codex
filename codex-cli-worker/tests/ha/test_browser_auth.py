@@ -307,13 +307,67 @@ async def test_diagnostic_endpoint_rejects_every_non_core_target(hass, hass_clie
     hass.http.register_view(auth.DiagnosticView(hass))
     client = await hass_client()
     try:
-        with patch.object(auth, "async_get_clientsession") as session:
+        with (
+            patch.object(auth, "get_supervisor_connection") as connection,
+            patch.object(auth, "async_get_clientsession") as session,
+        ):
             for target in ("core_mosquitto", "local_codex_cli_worker", "../core/logs", None):
                 response = await client.post(auth.DiagnosticView.url, json={"worker_token": "paired-worker", "target": target})
                 assert response.status == 400
+            connection.assert_not_called()
             session.assert_not_called()
     finally:
         broker.close()
+
+
+@pytest.mark.parametrize("use_managed_connection", [False, True])
+@pytest.mark.parametrize("extra_bytes", [0, 1])
+async def test_diagnostic_core_logs_are_bounded(
+    hass, hass_client, aiohttp_server, monkeypatch, use_managed_connection, extra_bytes
+):
+    """Read only Core logs and cap even a single oversized line on both transports."""
+    assert await async_setup_component(hass, "http", {})
+    broker = auth.BrowserSessions(hass, "paired-worker")
+    hass.data.setdefault(auth.DOMAIN, {})["browser_sessions"] = broker
+    hass.http.register_view(auth.DiagnosticView(hass))
+    client = await hass_client()
+    requests = []
+
+    async def core_logs(request):
+        """Record the log request and return one long line."""
+        requests.append((request.query["lines"], request.headers.get("Authorization")))
+        return web.Response(body=b"x" * (32_768 + extra_bytes))
+
+    app = web.Application()
+    app.router.add_get("/core/logs", core_logs)
+    server = await aiohttp_server(app)
+    url = server.make_url("/")
+    expected_auth = None
+    if use_managed_connection:
+        monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+        connection = types.SimpleNamespace(
+            session=auth.async_get_clientsession(hass), base_url=url, auth_headers={}
+        )
+        monkeypatch.setattr(auth, "get_supervisor_connection", lambda _: connection)
+    else:
+        monkeypatch.setattr(auth, "get_supervisor_connection", None)
+        monkeypatch.setenv("SUPERVISOR", url.raw_authority)
+        monkeypatch.setenv("SUPERVISOR_TOKEN", "legacy-supervisor-token")
+        expected_auth = "Bearer legacy-supervisor-token"
+
+    response = await client.post(
+        auth.DiagnosticView.url, json={"target": "core", "worker_token": "wrong-token"}
+    )
+    assert response.status == 403
+    assert not requests
+
+    response = await client.post(
+        auth.DiagnosticView.url, json={"target": "core", "worker_token": "paired-worker"}
+    )
+    assert response.status == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert await response.json() == {"text": "x" * 32_768, "truncated": bool(extra_bytes)}
+    assert requests == [("100", expected_auth)]
 
 
 @pytest.mark.skipif(not os.environ.get("HA_BROWSER_NODE"), reason="Optional real frontend browser check needs Node and Chromium")

@@ -9,20 +9,27 @@ from datetime import timedelta
 from functools import partial
 from typing import Any
 
-from aiohttp import web
+from aiohttp import ClientError, web
 
 from homeassistant.auth.const import GROUP_ID_READ_ONLY
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.components.http.const import KEY_HASS_USER
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import get_url, get_supervisor_network_url
 from homeassistant.helpers.storage import Store
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DOMAIN
 
+try:
+    from homeassistant.components.hassio.handler import get_supervisor_connection
+except ImportError:
+    # Core versions before the Supervisor socket migration lack this helper.
+    get_supervisor_connection = None
+
 SESSION_SECONDS = 180
 STORAGE_KEY = f"{DOMAIN}.browser_identity"
+MAX_CORE_LOG_BYTES = 32_768
 
 
 def browser_resources(hass: HomeAssistant) -> dict[str, list[str]]:
@@ -215,31 +222,48 @@ class DiagnosticView(BrowserSessionView):
     async def post(self, request: web.Request) -> web.Response:
         """Return the last 100 Core log lines from Supervisor, cut off at 32768 bytes, to the paired worker.
 
-        Only the "core" target is accepted. A Supervisor answer other than HTTP 200 is reported as HTTP 502.
+        Only the "core" target is accepted. Supervisor request failures are reported as HTTP 502.
         """
         data = await self.payload(request)
         self.broker(request, data)
-        target = data.get("target") if isinstance(data, dict) else None
-        if target != "core":
+        if data.get("target") != "core":
             raise web.HTTPBadRequest()
-        token = os.environ.get("SUPERVISOR_TOKEN")
-        if not token:
-            raise web.HTTPServiceUnavailable()
-        async with async_get_clientsession(self.hass).get(
-            "http://supervisor/core/logs", params={"lines": 100},
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=15, allow_redirects=False,
-        ) as response:
-            if response.status != 200:
-                return self.json({"error": f"Log read returned HTTP {response.status}"}, status_code=502)
-            content = bytearray()
-            async for chunk in response.content.iter_chunked(4096):
-                content.extend(chunk)
-                if len(content) > 32768:
-                    break
+        if get_supervisor_connection is None:
+            token = os.environ.get("SUPERVISOR_TOKEN")
+            if not token:
+                raise web.HTTPServiceUnavailable()
+            session = async_get_clientsession(self.hass)
+            supervisor_host = os.environ.get("SUPERVISOR", "supervisor")
+            url = f"http://{supervisor_host}/core/logs"
+            headers = {"Authorization": f"Bearer {token}"}
+        else:
+            # Use Core's transport while reading fixed-size chunks, even for a single long line.
+            connection = get_supervisor_connection(self.hass)
+            session = connection.session
+            url = connection.base_url.with_path("/core/logs")
+            headers = connection.auth_headers
+
+        content = bytearray()
+        try:
+            async with session.get(
+                url, params={"lines": 100}, headers=headers, timeout=15, allow_redirects=False
+            ) as response:
+                if response.status != 200:
+                    return self.json({"error": f"Log read returned HTTP {response.status}"}, status_code=502)
+                async for chunk in response.content.iter_chunked(4096):
+                    content.extend(chunk)
+                    if len(content) > MAX_CORE_LOG_BYTES:
+                        break
+        except (ClientError, TimeoutError):
+            return self.json({"error": "Could not read Core logs from Supervisor"}, status_code=502)
         # Final redaction is applied by the worker before persistence or model access.
-        return self.json({"text": bytes(content[:32768]).decode("utf-8", "replace"),
-                          "truncated": len(content) > 32768}, headers={"Cache-Control": "no-store"})
+        return self.json(
+            {
+                "text": content[:MAX_CORE_LOG_BYTES].decode("utf-8", "replace"),
+                "truncated": len(content) > MAX_CORE_LOG_BYTES,
+            },
+            headers={"Cache-Control": "no-store"},
+        )
 
     async def delete(self, request: web.Request) -> web.Response:
         """Refuse DELETE, which the parent view handles but this view does not support."""

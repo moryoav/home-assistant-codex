@@ -6,7 +6,7 @@ import sys
 
 domains = (
     "frontend", "camera", "conversation", "tts", "ffmpeg", "media_player",
-    "calendar", "todo", "recorder", "assist_pipeline",
+    "calendar", "todo", "recorder", "assist_pipeline", "hassio",
 )
 requirements = set()
 for domain in domains:

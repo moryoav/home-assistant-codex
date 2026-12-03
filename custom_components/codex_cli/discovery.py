@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-import os
 import secrets
 from dataclasses import dataclass
-from typing import Any
 
-from aiohttp import ClientError, ClientSession
+from aiohasupervisor import SupervisorError
+from aiohasupervisor.models import InstalledAddon, InstalledAddonComplete
+from aiohttp import ClientSession
+from homeassistant.components.hassio import get_supervisor_client
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from .api import CodexCliApiClient, CodexCliApiError, CodexCliAuthError
+from .api import CodexCliApiClient, CodexCliApiError
 from .const import WORKER_ADDON_NAME, WORKER_ADDON_SLUG
 
 
@@ -31,86 +32,36 @@ def _add_candidate(candidates: list[str], base_url: str) -> None:
         candidates.append(base_url)
 
 
-def _addon_matches(addon: dict[str, Any]) -> bool:
-    """Return true if a Supervisor add-on/app entry is the Codex worker."""
-    slug = str(addon.get("slug") or "")
-    name = str(addon.get("name") or "")
-    if addon.get("installed") is False:
-        return False
+def _addon_matches(addon: InstalledAddon) -> bool:
+    """Return true if a Supervisor app entry is the Codex worker."""
     return (
-        slug == WORKER_ADDON_SLUG
-        or slug.endswith(f"_{WORKER_ADDON_SLUG}")
-        or name.casefold() == WORKER_ADDON_NAME.casefold()
+        addon.slug == WORKER_ADDON_SLUG
+        or addon.slug.endswith(f"_{WORKER_ADDON_SLUG}")
+        or addon.name.casefold() == WORKER_ADDON_NAME.casefold()
     )
 
 
-def _supervisor_token() -> str:
-    """Return the Supervisor token made available to Home Assistant Core."""
-    token = os.environ.get("SUPERVISOR_TOKEN")
-    if not token:
-        raise CodexCliApiError("Supervisor token is not available")
-    return token
-
-
-async def _async_supervisor_get(session: ClientSession, path: str) -> dict[str, Any]:
-    """Fetch one Supervisor API endpoint."""
-    token = _supervisor_token()
-    try:
-        async with session.get(
-            f"http://supervisor{path}",
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=10,
-        ) as response:
-            if response.status != 200:
-                raise CodexCliApiError(f"Supervisor returned HTTP {response.status}")
-            payload = await response.json(content_type=None)
-    except (ClientError, TimeoutError, ValueError):
-        raise CodexCliApiError("Could not query Supervisor for the Codex worker") from None
-
-    data = payload.get("data", payload) if isinstance(payload, dict) else {}
-    if not isinstance(data, dict):
-        raise CodexCliApiError("Supervisor returned invalid app metadata")
-    return data
-
-
-async def _async_supervisor_addons(session: ClientSession) -> list[dict[str, Any]]:
-    """Return installed Supervisor app metadata."""
-    data = await _async_supervisor_get(session, "/addons")
-    addons = data.get("addons", []) if isinstance(data, dict) else []
-    return [addon for addon in addons if isinstance(addon, dict)]
-
-
-async def _async_supervisor_addon_info(session: ClientSession, slug: str) -> dict[str, Any]:
-    """Return one Supervisor app info payload."""
-    return await _async_supervisor_get(session, f"/addons/{slug}/info")
-
-
-def _candidate_urls_from_addon(addon: dict[str, Any]) -> list[str]:
+def _candidate_urls_from_addon(addon: InstalledAddonComplete) -> list[str]:
     """Return URL candidates for one Supervisor app entry."""
     candidates: list[str] = []
-    hostname = str(addon.get("hostname") or "")
-    slug = str(addon.get("slug") or "")
-
-    if hostname:
-        _add_candidate(candidates, f"http://{hostname}:9123")
-    if slug:
-        _add_candidate(candidates, f"http://{slug.replace('_', '-')}:9123")
-
+    if addon.hostname:
+        _add_candidate(candidates, f"http://{addon.hostname}:9123")
+    if addon.slug:
+        _add_candidate(candidates, f"http://{addon.slug.replace('_', '-')}:9123")
     return candidates
 
 
-async def _async_worker_addons(session: ClientSession) -> list[dict[str, Any]]:
-    """Return installed Codex worker app info payloads."""
-    workers: list[dict[str, Any]] = []
-    for addon in await _async_supervisor_addons(session):
-        if not _addon_matches(addon):
-            continue
-        slug = str(addon.get("slug") or "")
-        if not slug:
-            continue
-        info = await _async_supervisor_addon_info(session, slug)
-        workers.append({**addon, **info})
-    return workers
+async def _async_worker_addons(hass: HomeAssistant) -> list[InstalledAddonComplete]:
+    """Look up installed Codex worker apps through Home Assistant's Supervisor client."""
+    try:
+        addons = get_supervisor_client(hass).addons
+        return [
+            await addons.addon_info(addon.slug)
+            for addon in await addons.list()
+            if addon.slug and _addon_matches(addon)
+        ]
+    except (SupervisorError, LookupError, ValueError):
+        raise CodexCliApiError("Could not query Supervisor for the Codex worker") from None
 
 
 async def _async_provision_worker_token(hass: HomeAssistant, addon_slug: str, api_token: str) -> None:
@@ -134,38 +85,30 @@ async def _async_provision_worker_token(hass: HomeAssistant, addon_slug: str, ap
 
 async def async_discover_worker(hass: HomeAssistant, session: ClientSession) -> WorkerConnection:
     """Find the reachable worker app and its generated API token."""
-    workers = await _async_worker_addons(session)
+    workers = await _async_worker_addons(hass)
     if not workers:
         raise CodexCliApiError("Codex CLI Worker app is not installed")
 
     last_error: CodexCliApiError | None = None
     for addon in workers:
-        options = addon.get("options") if isinstance(addon.get("options"), dict) else {}
-        addon_slug = str(addon.get("slug") or "")
-        if addon_slug:
-            api_token = secrets.token_urlsafe(32)
-            try:
-                await _async_provision_worker_token(hass, addon_slug, api_token)
-            except CodexCliApiError as exc:
-                last_error = exc
-                continue
-        else:
-            api_token = str(options.get("api_token") or "")
+        api_token = secrets.token_urlsafe(32)
+        try:
+            await _async_provision_worker_token(hass, addon.slug, api_token)
+        except CodexCliApiError as exc:
+            last_error = exc
+            continue
 
         for base_url in _candidate_urls_from_addon(addon):
             client = CodexCliApiClient(session, base_url, api_token)
             try:
                 await client.status()
-            except CodexCliAuthError as exc:
-                last_error = exc
-                continue
             except CodexCliApiError as exc:
                 last_error = exc
                 continue
             return WorkerConnection(
                 base_url=base_url,
                 api_token=api_token,
-                addon_slug=str(addon.get("slug") or "") or None,
+                addon_slug=addon.slug,
             )
 
     if last_error is not None:

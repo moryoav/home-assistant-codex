@@ -5,6 +5,8 @@ import subprocess
 import time
 from unittest.mock import patch
 
+import pytest
+
 from test_server import server
 
 
@@ -12,6 +14,13 @@ INGRESS = {
     "headers": {"X-Ingress-Path": "/preview"},
     "environ_overrides": {"REMOTE_ADDR": server.INGRESS_PROXY_IP},
 }
+
+
+@pytest.fixture(autouse=True)
+def enabled_path(tmp_path, monkeypatch):
+    path = tmp_path / "remote_control_enabled"
+    monkeypatch.setattr(server, "REMOTE_CONTROL_ENABLED_PATH", path)
+    return path
 
 
 def test_remote_control_rejects_non_ingress_requests():
@@ -29,7 +38,7 @@ def test_remote_control_rejects_non_ingress_requests():
         run.assert_not_called()
 
 
-def test_remote_control_uses_fixed_cli_commands_and_returns_only_the_manual_code(tmp_path):
+def test_remote_control_uses_fixed_cli_commands_and_returns_only_the_manual_code(tmp_path, enabled_path):
     client = server.app.test_client()
     expiry = int(time.time()) + 180
     outputs = [
@@ -49,10 +58,12 @@ def test_remote_control_uses_fixed_cli_commands_and_returns_only_the_manual_code
         side_effect=[subprocess.CompletedProcess([], 0, json.dumps(output)) for output in outputs],
     ) as run:
         assert client.post("/remote-control/start", json={}, **INGRESS).status_code == 200
+        assert enabled_path.is_file()
         pairing = client.post("/remote-control/pair", json={}, **INGRESS)
         assert pairing.get_json() == {"ok": True, "code": "ABCD-EFGH", "expires_at": expiry}
         assert pairing.headers["Cache-Control"] == "no-store"
         assert client.post("/remote-control/stop", json={}, **INGRESS).status_code == 200
+        assert not enabled_path.exists()
 
     for action, call in zip(("start", "pair", "stop"), run.call_args_list, strict=True):
         assert call.args[0] == [server.CODEX_BINARY, "remote-control", action, "--json"]
@@ -112,10 +123,30 @@ def test_remote_control_failures_do_not_return_cli_output():
             assert b"private pairing output" not in response.data
 
 
-def test_signing_out_stops_the_native_host_first(tmp_path):
+def test_remote_control_restore_requires_saved_opt_in_a_writable_sandbox_and_sign_in(enabled_path):
+    options = {"codex_sandbox": "workspace-write"}
+    login = {"status_ok": True}
+    with patch.object(server, "read_options", return_value=options), patch.object(
+        server, "codex_login_status", return_value=login
+    ), patch.object(server, "run_remote_control") as run:
+        server.restore_remote_control()
+        enabled_path.touch()
+        options["codex_sandbox"] = "read-only"
+        server.restore_remote_control()
+        options["codex_sandbox"] = "workspace-write"
+        login["status_ok"] = False
+        server.restore_remote_control()
+        run.assert_not_called()
+        login["status_ok"] = True
+        server.restore_remote_control()
+        run.assert_called_once_with("start")
+
+
+def test_signing_out_stops_the_native_host_first(tmp_path, enabled_path):
     daemon = tmp_path / "app-server-daemon"
     daemon.mkdir()
     (daemon / "settings.json").write_text("{}")
+    enabled_path.touch()
     client = server.app.test_client()
     actions = []
 
@@ -130,3 +161,4 @@ def test_signing_out_stops_the_native_host_first(tmp_path):
     ):
         assert client.post("/auth/logout", json={}, **INGRESS).status_code == 200
     assert actions == ["stop", "logout"]
+    assert not enabled_path.exists()

@@ -60,6 +60,8 @@ CODEX_HOME = DATA_ROOT / "codex-home"
 OPTIONS_PATH = DATA_ROOT / "options.json"
 WORKER_TOKEN_PATH = DATA_ROOT / "worker_api_token"
 CODEX_CONFIG_PATH = CODEX_HOME / "config.toml"
+CODEX_REQUIREMENTS_PATH = Path("/etc/codex/requirements.toml")
+REMOTE_CONTROL_ENABLED_PATH = DATA_ROOT / "remote_control_enabled"
 CODEX_BINARY = "/usr/local/bin/codex"
 AGENTS_PATH = CONFIG_ROOT / "AGENTS.md"
 TASK_STATE_FILE = DATA_ROOT / "task_index.json"
@@ -733,6 +735,20 @@ def ensure_runtime_files() -> None:
     AUTH_QR_DIR.mkdir(parents=True, exist_ok=True)
     if not api_token():
         set_api_token(secrets.token_urlsafe(32))
+    mode = read_options().get("codex_sandbox")
+    modes = ["read-only"]
+    if mode in ("workspace-write", "danger-full-access"):
+        modes.append("workspace-write")
+    if mode == "danger-full-access":
+        modes.append("danger-full-access")
+    # Remote clients can override config.toml, so enforce the ceiling as managed policy.
+    CODEX_REQUIREMENTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CODEX_REQUIREMENTS_PATH.write_text(
+        f"allowed_sandbox_modes = {json.dumps(modes)}\n"
+        'allowed_approval_policies = ["on-request"]\n'
+        'allowed_approvals_reviewers = ["user"]\n',
+        encoding="utf-8",
+    )
     CODEX_CONFIG_PATH.write_text(
         "\n".join(
             [
@@ -3543,6 +3559,18 @@ def run_remote_control(action: str) -> dict[str, Any]:
     return run_remote_control_cli("remote-control", action, "--json")
 
 
+def restore_remote_control() -> None:
+    """Restore a host that the administrator left enabled before the worker stopped."""
+    with remote_control_lock:
+        if not REMOTE_CONTROL_ENABLED_PATH.is_file() or read_options().get("codex_sandbox") == "read-only":
+            return
+        try:
+            if codex_login_status().get("status_ok"):
+                run_remote_control("start")
+        except (OSError, subprocess.SubprocessError, ValueError):
+            print("Could not restore Remote Control. Try starting it from Settings.", flush=True)
+
+
 def extract_session_id(obj: Any) -> str | None:
     """Return the authoritative Codex thread ID from one top-level JSON event."""
     if not isinstance(obj, dict) or obj.get("type") != "thread.started":
@@ -4961,9 +4989,11 @@ def logout_auth() -> Response:
         return jsonify({"ok": False, "error": "Wait for the Remote Control action to finish."}), 409
     try:
         # The native daemon can hold the account in memory after the CLI signs out.
-        if not active_task_id() and (CODEX_HOME / "app-server-daemon" / "settings.json").is_file():
+        if not active_task_id():
             try:
-                run_remote_control("stop")
+                REMOTE_CONTROL_ENABLED_PATH.unlink(missing_ok=True)
+                if (CODEX_HOME / "app-server-daemon" / "settings.json").is_file():
+                    run_remote_control("stop")
             except (OSError, subprocess.SubprocessError, ValueError):
                 return jsonify({"ok": False, "error": "Could not stop Remote Control before signing out."}), 503
         result = logout_codex()
@@ -4988,7 +5018,11 @@ def remote_control_action(action: str) -> Response:
             return jsonify({"ok": False, "error": "Use the worker chat while the sandbox is set to read-only."}), 409
         if action == "start" and not codex_login_status().get("status_ok"):
             return jsonify({"ok": False, "error": "Sign in to ChatGPT before starting Remote Control."}), 409
+        if action == "stop":
+            REMOTE_CONTROL_ENABLED_PATH.unlink(missing_ok=True)
         result = run_remote_control(action)
+        if action == "start":
+            REMOTE_CONTROL_ENABLED_PATH.touch()
     except subprocess.TimeoutExpired:
         return jsonify({"ok": False, "error": "Remote Control timed out. Try the action again."}), 504
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -5629,6 +5663,7 @@ def main() -> None:
     prepare_ha_docs()
     threading.Thread(target=ha_docs_refresh_loop, daemon=True).start()
     auto_start_login_if_needed()
+    threading.Thread(target=restore_remote_control, daemon=True).start()
     threading.Thread(target=stdin_reader, daemon=True).start()
     # Messages that were waiting when the worker stopped carry on in order.
     start_next_queued()

@@ -1,0 +1,99 @@
+"""Exercise native Remote Control through the worker's settings routes."""
+
+import json
+import subprocess
+import time
+from unittest.mock import patch
+
+from test_server import server
+
+
+INGRESS = {
+    "headers": {"X-Ingress-Path": "/preview"},
+    "environ_overrides": {"REMOTE_ADDR": server.INGRESS_PROXY_IP},
+}
+
+
+def test_remote_control_rejects_non_ingress_requests():
+    client = server.app.test_client()
+    with patch.object(server, "api_token", return_value="worker-token"), patch.object(
+        server, "run_remote_control"
+    ) as run:
+        for action in ("start", "pair", "stop"):
+            path = f"/remote-control/{action}"
+            assert client.post(path, json={}).status_code == 401
+            assert client.post(path, json={}, headers={"X-Codex-Worker-Token": "worker-token"}).status_code == 403
+            assert client.post(path, json={}, headers=INGRESS["headers"]).status_code == 403
+            assert client.post(path, data={"action": action}, **INGRESS).status_code == 415
+        assert client.post("/remote-control/other-command", json={}, **INGRESS).status_code == 404
+        run.assert_not_called()
+
+
+def test_remote_control_uses_fixed_cli_commands_and_returns_only_the_manual_code():
+    client = server.app.test_client()
+    expiry = int(time.time()) + 180
+    outputs = [
+        {"status": "connected", "environmentId": "private-host"},
+        {"manualPairingCode": "ABCD-EFGH", "pairingCode": "private-code",
+         "environmentId": "private-host", "expiresAt": expiry},
+        {"status": "stopped"},
+    ]
+    with patch.object(server, "codex_login_status", return_value={"status_ok": True}), patch.object(
+        server, "read_options", return_value={"HA_TOKEN": "private-ha-token"}
+    ), patch.dict(
+        server.os.environ, {"SUPERVISOR_TOKEN": "private-supervisor-token", "HASSIO_TOKEN": "private-legacy-token"}
+    ), patch.object(
+        server.subprocess, "run",
+        side_effect=[subprocess.CompletedProcess([], 0, json.dumps(output)) for output in outputs],
+    ) as run:
+        assert client.post("/remote-control/start", json={}, **INGRESS).status_code == 200
+        pairing = client.post("/remote-control/pair", json={}, **INGRESS)
+        assert pairing.get_json() == {"ok": True, "code": "ABCD-EFGH", "expires_at": expiry}
+        assert pairing.headers["Cache-Control"] == "no-store"
+        assert client.post("/remote-control/stop", json={}, **INGRESS).status_code == 200
+
+    for action, call in zip(("start", "pair", "stop"), run.call_args_list, strict=True):
+        assert call.args[0] == [server.CODEX_BINARY, "remote-control", action, "--json"]
+        assert call.kwargs["cwd"] == server.CONFIG_ROOT
+        env = call.kwargs["env"]
+        assert env["CODEX_HOME"] == str(server.CODEX_HOME)
+        assert not ({"SUPERVISOR_TOKEN", "HASSIO_TOKEN", "HA_TOKEN", "HA_URL"} & env.keys())
+
+
+def test_remote_control_failures_do_not_return_cli_output():
+    client = server.app.test_client()
+    with patch.object(server, "codex_login_status", return_value={"status_ok": False}), patch.object(
+        server, "run_remote_control",
+        side_effect=[
+            subprocess.CalledProcessError(1, [], stderr="private pairing output"),
+            {"manualPairingCode": "EXPIRED", "expiresAt": 1},
+            subprocess.TimeoutExpired([], 90, output="private pairing output"),
+        ],
+    ) as run:
+        assert client.post("/remote-control/start", json={}, **INGRESS).status_code == 409
+        run.assert_not_called()
+        for status in (503, 502, 504):
+            response = client.post("/remote-control/pair", json={}, **INGRESS)
+            assert response.status_code == status
+            assert "code" not in response.get_json()
+            assert b"private pairing output" not in response.data
+
+
+def test_signing_out_stops_the_native_host_first(tmp_path):
+    daemon = tmp_path / "app-server-daemon"
+    daemon.mkdir()
+    (daemon / "settings.json").write_text("{}")
+    client = server.app.test_client()
+    actions = []
+
+    def sign_out():
+        actions.append("logout")
+        return {"ok": True}
+
+    with patch.object(server, "CODEX_HOME", tmp_path), patch.object(
+        server, "active_task_id", return_value=None
+    ), patch.object(server, "run_remote_control", side_effect=actions.append), patch.object(
+        server, "logout_codex", side_effect=sign_out
+    ):
+        assert client.post("/auth/logout", json={}, **INGRESS).status_code == 200
+    assert actions == ["stop", "logout"]

@@ -301,6 +301,12 @@ The app uses the built-in Supervisor token for Home Assistant notifications and 
 
 Sign-in uses your ChatGPT account and its Codex allowance. Availability and usage limits depend on your plan and workspace permissions. The worker does not provide an OpenAI API-key option for Codex tasks.
 
+### Native Remote Control
+
+An administrator can open **Settings > Native Remote Control** from the Home Assistant Ingress page. After signing in to ChatGPT, choose **Start Remote Control**, then **Pair a device** to get a short-lived pairing code for the ChatGPT app. **Stop Remote Control** stops the host. Start it again after a worker restart.
+
+I recommend using the worker chat for Home Assistant changes. Native remote sessions run directly in Codex and skip the worker’s automatic backups, configuration checks, entity verification, and dashboard screenshots, including Fully Kiosk captures.
+
 ## AGENTS.md and HA_TOKEN
 
 The app web UI includes an editor for `/config/AGENTS.md` under **Settings**. This file remains the source of truth for shared Codex project instructions.

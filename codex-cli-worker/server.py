@@ -293,6 +293,7 @@ app = Flask(__name__, static_folder=str(WEB_ROOT / "assets"), static_url_path="/
 app.config["MAX_CONTENT_LENGTH"] = REQUEST_MAX_BYTES
 lock = threading.RLock()
 auth_lock = threading.RLock()
+remote_control_lock = threading.Lock()
 tasks: dict[str, dict[str, Any]] = {}
 running_processes: dict[str, subprocess.Popen] = {}
 approval_sessions: dict[str, AppServerSession] = {}
@@ -3502,6 +3503,21 @@ def codex_env() -> dict[str, str]:
     return env
 
 
+def run_remote_control(action: str) -> dict[str, Any]:
+    """Run a fixed native CLI command without the worker's Home Assistant credentials."""
+    env = codex_env()
+    env.pop("HA_TOKEN", None)
+    env.pop("HA_URL", None)
+    proc = subprocess.run(
+        [CODEX_BINARY, "remote-control", action, "--json"], cwd=CONFIG_ROOT, env=env,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=90,
+    )
+    result = json.loads(proc.stdout)
+    if not isinstance(result, dict):
+        raise ValueError("invalid Remote Control response")
+    return result
+
+
 def extract_session_id(obj: Any) -> str | None:
     """Return the authoritative Codex thread ID from one top-level JSON event."""
     if not isinstance(obj, dict) or obj.get("type") != "thread.started":
@@ -4169,7 +4185,13 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
         proc = subprocess.Popen(
             args,
             cwd="/config",
-            env={**codex_env(), "HA_VERIFICATION_CAPABILITY": verification_capability, "HA_DATA_CAPABILITY": data_capability},
+            env={
+                **codex_env(),
+                # Native Remote Control must never attach to the worker's per-task server.
+                "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED": "1",
+                "HA_VERIFICATION_CAPABILITY": verification_capability,
+                "HA_DATA_CAPABILITY": data_capability,
+            },
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -4910,9 +4932,60 @@ def get_auth_status() -> Response:
 @require_auth
 def logout_auth() -> Response:
     """Sign Codex out; refused with 409 while a task is active."""
-    result = logout_codex()
+    if not remote_control_lock.acquire(blocking=False):
+        return jsonify({"ok": False, "error": "Wait for the Remote Control action to finish."}), 409
+    try:
+        # The native daemon can hold the account in memory after the CLI signs out.
+        if not active_task_id() and (CODEX_HOME / "app-server-daemon" / "settings.json").is_file():
+            try:
+                run_remote_control("stop")
+            except (OSError, subprocess.SubprocessError, ValueError):
+                return jsonify({"ok": False, "error": "Could not stop Remote Control before signing out."}), 503
+        result = logout_codex()
+    finally:
+        remote_control_lock.release()
     status_code = 200 if result.get("ok") else 409 if active_task_id() else 500
     return jsonify(result), status_code
+
+
+@app.post("/remote-control/<any(start,pair,stop):action>")
+@require_auth
+def remote_control_action(action: str) -> Response:
+    """Start, pair, or stop the native host from the human Ingress UI."""
+    if not is_ingress_request():
+        return jsonify({"ok": False, "error": "Open Remote Control settings through Home Assistant Ingress."}), 403
+    if not request.is_json:
+        return jsonify({"ok": False, "error": "Expected a JSON request."}), 415
+    if not remote_control_lock.acquire(blocking=False):
+        return jsonify({"ok": False, "error": "Wait for the Remote Control action to finish."}), 409
+    try:
+        if action == "start" and not codex_login_status().get("status_ok"):
+            return jsonify({"ok": False, "error": "Sign in to ChatGPT before starting Remote Control."}), 409
+        result = run_remote_control(action)
+    except subprocess.TimeoutExpired:
+        return jsonify({"ok": False, "error": "Remote Control timed out. Try the action again."}), 504
+    except (OSError, subprocess.SubprocessError, ValueError):
+        errors = {
+            "start": "Could not start Remote Control. Check your ChatGPT sign-in and try again.",
+            "pair": "Could not create a pairing code. Start the host and try pairing again.",
+            "stop": "Could not stop Remote Control. Try again.",
+        }
+        return jsonify({"ok": False, "error": errors[action]}), 503
+    finally:
+        remote_control_lock.release()
+    if action == "pair":
+        code, expiry = result.get("manualPairingCode"), result.get("expiresAt")
+        if not isinstance(code, str) or not code.strip() or not isinstance(expiry, int) or expiry <= time.time():
+            return jsonify({"ok": False, "error": "Codex did not return a valid pairing code. Try pairing again."}), 502
+        response = jsonify({"ok": True, "code": code, "expires_at": expiry})
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    if action == "start":
+        message = ("Remote Control is still connecting. Try pairing in a moment."
+                   if result.get("status") == "connecting" else "Remote Control started. Pair a device to connect.")
+    else:
+        message = "Remote Control stopped."
+    return jsonify({"ok": True, "message": message})
 
 
 @app.get("/tasks")

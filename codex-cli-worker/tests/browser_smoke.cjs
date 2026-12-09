@@ -1319,6 +1319,18 @@ function pngBuffer(width = 8, height = 6) {
     await page
       .getByText("Signed in (local preview)", { exact: true })
       .waitFor();
+    const remoteControl = page.getByRole("region", { name: "Native Remote Control" });
+    await remoteControl.getByText(/configuration checks, entity verification/).waitFor();
+    assert.equal(await remoteControl.getByRole("status").isVisible(), false);
+    await remoteControl.getByRole("button", { name: "Start Remote Control" }).click();
+    await remoteControl.getByText("Remote Control started. Pair a device to connect.").waitFor();
+    await remoteControl.getByRole("button", { name: "Pair a device" }).click();
+    await remoteControl.getByText("Enter TEST-CODE in ChatGPT to pair this host.").waitFor();
+    await page.getByRole("button", { name: "Close settings" }).click();
+    await page.waitForFunction(() => document.getElementById("remote-control-result").textContent === "");
+    await page.getByRole("button", { name: "Open settings" }).click();
+    await remoteControl.getByRole("button", { name: "Stop Remote Control" }).click();
+    await remoteControl.getByText("Remote Control stopped.").waitFor();
     await page.locator("#agents").fill("Keep edits focused.");
     await page.getByRole("button", { name: "Save instructions" }).click();
     await page.getByText("Instructions saved.").waitFor();

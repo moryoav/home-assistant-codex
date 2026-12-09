@@ -51,6 +51,12 @@ def main():
         server.CODEX_HOME = root / "codex-home"
         server.api_token = lambda: "preview-only"
         server.auth_status_payload = lambda: {"status": "authenticated", "message": "Signed in (local preview)"}
+        server.codex_login_status = lambda: {"status_ok": True, "message": "Signed in (local preview)"}
+        server.run_remote_control = lambda action: {
+            "start": {"status": "connected"},
+            "pair": {"manualPairingCode": "TEST-CODE", "expiresAt": int(time.time()) + 180},
+            "stop": {"status": "stopped"},
+        }[action]
         server.fire_ha_event = lambda *args: (True, "")
         server.notify = lambda *args, **kwargs: None
         server.refresh_usage_status_async = lambda **kwargs: None

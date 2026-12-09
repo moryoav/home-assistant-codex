@@ -100,6 +100,16 @@ jobs:
       - name: Smoke test packaged historical data tools
         run: |
           docker run --rm --workdir / --entrypoint python3 verification-test -c 'import server, ha_data, ha_data_mcp; assert {tool["name"] for tool in ha_data_mcp.TOOLS} == {"history", "statistics"}; assert server.ha_data is not server.verification'
+      - name: Start and stop the packaged Codex daemon offline
+        run: |
+          docker run --rm --network none --entrypoint sh verification-test -ec '
+            set -o pipefail
+            export CODEX_HOME=/data/codex-daemon-smoke
+            mkdir -p "$CODEX_HOME/app-server-daemon"
+            printf "%s\n" "{\"updater\":{\"autoUpdateEnabled\":false}}" > "$CODEX_HOME/app-server-daemon/settings.json"
+            codex app-server daemon bootstrap | jq -e ".status == \"bootstrapped\" and .remoteControlEnabled == false"
+            codex remote-control stop --json | jq -e ".status == \"stopped\""
+          '
       - name: Test packaged CLI approvals in all three modes
         # The hosted runner blocks loopback setup in unprivileged user namespaces.
         run: |

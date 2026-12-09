@@ -22,6 +22,7 @@ RUN apk add --no-cache \
     nodejs \
     npm \
     openssh-client-default \
+    procps-ng \
     python3 \
     py3-pip \
     rsync \

@@ -305,6 +305,8 @@ Sign-in uses your ChatGPT account and its Codex allowance. Availability and usag
 
 An administrator can open **Settings > Native Remote Control** from the Home Assistant Ingress page. After signing in to ChatGPT, choose **Start Remote Control**, then **Pair a device** to get a short-lived pairing code for the ChatGPT app. **Stop Remote Control** stops the host. Start it again after a worker restart.
 
+Start and Pair are unavailable in `read-only` mode because the native host uses its own Codex permissions. Stop the host before changing the worker sandbox to `read-only`.
+
 I recommend using the worker chat for Home Assistant changes. Native remote sessions run directly in Codex and skip the worker’s automatic backups, configuration checks, entity verification, and dashboard screenshots, including Fully Kiosk captures.
 
 ## AGENTS.md and HA_TOKEN

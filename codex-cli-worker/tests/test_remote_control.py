@@ -60,6 +60,18 @@ def test_remote_control_uses_fixed_cli_commands_and_returns_only_the_manual_code
         assert not ({"SUPERVISOR_TOKEN", "HASSIO_TOKEN", "HA_TOKEN", "HA_URL"} & env.keys())
 
 
+def test_read_only_worker_can_stop_but_cannot_start_or_pair():
+    client = server.app.test_client()
+    with patch.object(server, "read_options", return_value={"codex_sandbox": "read-only"}), patch.object(
+        server, "run_remote_control", return_value={"status": "stopped"}
+    ) as run:
+        for action in ("start", "pair"):
+            assert client.post(f"/remote-control/{action}", json={}, **INGRESS).status_code == 409
+        run.assert_not_called()
+        assert client.post("/remote-control/stop", json={}, **INGRESS).status_code == 200
+        run.assert_called_once_with("stop")
+
+
 def test_remote_control_failures_do_not_return_cli_output():
     client = server.app.test_client()
     with patch.object(server, "codex_login_status", return_value={"status_ok": False}), patch.object(

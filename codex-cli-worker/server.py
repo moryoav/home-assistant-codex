@@ -4959,6 +4959,8 @@ def remote_control_action(action: str) -> Response:
     if not remote_control_lock.acquire(blocking=False):
         return jsonify({"ok": False, "error": "Wait for the Remote Control action to finish."}), 409
     try:
+        if action != "stop" and read_options().get("codex_sandbox") == "read-only":
+            return jsonify({"ok": False, "error": "Use the worker chat while the sandbox is set to read-only."}), 409
         if action == "start" and not codex_login_status().get("status_ok"):
             return jsonify({"ok": False, "error": "Sign in to ChatGPT before starting Remote Control."}), 409
         result = run_remote_control(action)

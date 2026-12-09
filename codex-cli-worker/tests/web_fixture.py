@@ -44,6 +44,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="codex-chat-preview-") as temp:
         root = Path(temp)
         server.DATA_ROOT = root
+        server.REMOTE_CONTROL_ENABLED_PATH = root / "remote_control_enabled"
         server.task_root = lambda: root / "tasks"
         server.TASK_STATE_FILE = root / "index.json"
         server.MESSAGE_QUEUE_FILE = root / "queue.json"

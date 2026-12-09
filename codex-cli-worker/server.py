@@ -24,7 +24,7 @@ import uuid
 import warnings
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
-from functools import wraps
+from functools import cache, wraps
 from http.cookiejar import LWPCookieJar, LoadError
 from pathlib import Path
 from typing import Any, Callable
@@ -3503,19 +3503,44 @@ def codex_env() -> dict[str, str]:
     return env
 
 
-def run_remote_control(action: str) -> dict[str, Any]:
-    """Run a fixed native CLI command without the worker's Home Assistant credentials."""
+def run_remote_control_cli(*args: str) -> dict[str, Any]:
+    """Run the bundled CLI without the worker's Home Assistant credentials."""
     env = codex_env()
     env.pop("HA_TOKEN", None)
     env.pop("HA_URL", None)
     proc = subprocess.run(
-        [CODEX_BINARY, "remote-control", action, "--json"], cwd=CONFIG_ROOT, env=env,
+        [CODEX_BINARY, *args], cwd=CONFIG_ROOT, env=env,
         stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=90,
     )
     result = json.loads(proc.stdout)
     if not isinstance(result, dict):
         raise ValueError("invalid Remote Control response")
     return result
+
+
+@cache
+def prepare_remote_control_package(codex_home: Path) -> None:
+    """Select the worker's bundled CLI on the first Start in each worker process."""
+    selected = codex_home / "packages" / "app-server-daemon" / "current"
+    if selected.exists():
+        run_remote_control_cli("app-server", "daemon", "update", "--from-cli", "--yes")
+    else:
+        # A fresh host bootstraps from this CLI. Keep the default daemon updater
+        # off so that the worker image continues to own its version.
+        settings = codex_home / "app-server-daemon" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with settings.open("x", encoding="utf-8") as file:
+                json.dump({"updater": {"autoUpdateEnabled": False}}, file)
+        except FileExistsError:
+            pass
+
+
+def run_remote_control(action: str) -> dict[str, Any]:
+    """Start, pair, or stop the native host using the fixed CLI commands."""
+    if action == "start":
+        prepare_remote_control_package(CODEX_HOME)
+    return run_remote_control_cli("remote-control", action, "--json")
 
 
 def extract_session_id(obj: Any) -> str | None:

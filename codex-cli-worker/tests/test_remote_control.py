@@ -29,7 +29,7 @@ def test_remote_control_rejects_non_ingress_requests():
         run.assert_not_called()
 
 
-def test_remote_control_uses_fixed_cli_commands_and_returns_only_the_manual_code():
+def test_remote_control_uses_fixed_cli_commands_and_returns_only_the_manual_code(tmp_path):
     client = server.app.test_client()
     expiry = int(time.time()) + 180
     outputs = [
@@ -38,7 +38,9 @@ def test_remote_control_uses_fixed_cli_commands_and_returns_only_the_manual_code
          "environmentId": "private-host", "expiresAt": expiry},
         {"status": "stopped"},
     ]
-    with patch.object(server, "codex_login_status", return_value={"status_ok": True}), patch.object(
+    with patch.object(server, "CODEX_HOME", tmp_path), patch.object(
+        server, "codex_login_status", return_value={"status_ok": True}
+    ), patch.object(
         server, "read_options", return_value={"HA_TOKEN": "private-ha-token"}
     ), patch.dict(
         server.os.environ, {"SUPERVISOR_TOKEN": "private-supervisor-token", "HASSIO_TOKEN": "private-legacy-token"}
@@ -56,8 +58,27 @@ def test_remote_control_uses_fixed_cli_commands_and_returns_only_the_manual_code
         assert call.args[0] == [server.CODEX_BINARY, "remote-control", action, "--json"]
         assert call.kwargs["cwd"] == server.CONFIG_ROOT
         env = call.kwargs["env"]
-        assert env["CODEX_HOME"] == str(server.CODEX_HOME)
+        assert env["CODEX_HOME"] == str(tmp_path)
         assert not ({"SUPERVISOR_TOKEN", "HASSIO_TOKEN", "HA_TOKEN", "HA_URL"} & env.keys())
+
+    settings = json.loads((tmp_path / "app-server-daemon" / "settings.json").read_text())
+    assert settings["updater"]["autoUpdateEnabled"] is False
+
+
+def test_remote_control_selects_the_bundled_cli_once_after_worker_restart(tmp_path):
+    (tmp_path / "packages" / "app-server-daemon" / "current").mkdir(parents=True)
+    with patch.object(server, "CODEX_HOME", tmp_path), patch.object(
+        server, "run_remote_control_cli", return_value={"status": "connected"}
+    ) as cli:
+        server.run_remote_control("start")
+        server.run_remote_control("stop")
+        server.run_remote_control("start")
+    assert [call.args for call in cli.call_args_list] == [
+        ("app-server", "daemon", "update", "--from-cli", "--yes"),
+        ("remote-control", "start", "--json"),
+        ("remote-control", "stop", "--json"),
+        ("remote-control", "start", "--json"),
+    ]
 
 
 def test_read_only_worker_can_stop_but_cannot_start_or_pair():

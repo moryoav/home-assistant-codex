@@ -2860,7 +2860,49 @@ $("settings-button").onclick = async () => {
     if (result.status === "rejected") settingsError(result.reason);
 };
 $("close-settings").onclick = () => $("settings").close();
-$("settings").addEventListener("close", () => clearTimeout(loginTimer));
+const remoteControlButtons = [...document.querySelectorAll("[data-remote-control]")];
+const remoteControlResult = $("remote-control-result");
+let remotePairingTimer;
+let settingsClosed = 0;
+$("settings").addEventListener("close", () => {
+  clearTimeout(loginTimer);
+  clearTimeout(remotePairingTimer);
+  remoteControlResult.textContent = "";
+  remoteControlResult.hidden = true;
+  settingsClosed += 1;
+});
+for (const button of remoteControlButtons) {
+  button.onclick = async () => {
+    const panel = settingsClosed;
+    const action = button.dataset.remoteControl;
+    clearTimeout(remotePairingTimer);
+    for (const control of remoteControlButtons) control.disabled = true;
+    remoteControlResult.hidden = false;
+    remoteControlResult.textContent = {
+      start: "Starting Remote Control…",
+      pair: "Requesting a pairing code…",
+      stop: "Stopping Remote Control…",
+    }[action];
+    try {
+      const result = await api(`remote-control/${action}`, {});
+      if (!$("settings").open || panel !== settingsClosed) return;
+      if (action === "pair") {
+        remoteControlResult.textContent = `Enter ${result.code} in ChatGPT to pair this host.`;
+        remotePairingTimer = setTimeout(() => {
+          remoteControlResult.textContent = "Pairing code expired. Choose Pair a device for a new code.";
+        }, Math.max(0, result.expires_at * 1000 - Date.now()));
+      } else {
+        remoteControlResult.textContent = result.message;
+      }
+    } catch (error) {
+      if ($("settings").open && panel === settingsClosed) {
+        remoteControlResult.textContent = error.message;
+      }
+    } finally {
+      for (const control of remoteControlButtons) control.disabled = false;
+    }
+  };
+}
 for (const [id, path] of [
   ["login", "auth/start"],
   ["logout", "auth/logout"],

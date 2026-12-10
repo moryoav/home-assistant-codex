@@ -1729,6 +1729,7 @@ dialog label {
 }
 .settings-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
 }
 #login-card img {

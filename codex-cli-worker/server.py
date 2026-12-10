@@ -24,7 +24,7 @@ import uuid
 import warnings
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
-from functools import wraps
+from functools import cache, wraps
 from http.cookiejar import LWPCookieJar, LoadError
 from pathlib import Path
 from typing import Any, Callable
@@ -60,6 +60,8 @@ CODEX_HOME = DATA_ROOT / "codex-home"
 OPTIONS_PATH = DATA_ROOT / "options.json"
 WORKER_TOKEN_PATH = DATA_ROOT / "worker_api_token"
 CODEX_CONFIG_PATH = CODEX_HOME / "config.toml"
+CODEX_REQUIREMENTS_PATH = Path("/etc/codex/requirements.toml")
+REMOTE_CONTROL_ENABLED_PATH = DATA_ROOT / "remote_control_enabled"
 CODEX_BINARY = "/usr/local/bin/codex"
 AGENTS_PATH = CONFIG_ROOT / "AGENTS.md"
 TASK_STATE_FILE = DATA_ROOT / "task_index.json"
@@ -293,6 +295,7 @@ app = Flask(__name__, static_folder=str(WEB_ROOT / "assets"), static_url_path="/
 app.config["MAX_CONTENT_LENGTH"] = REQUEST_MAX_BYTES
 lock = threading.RLock()
 auth_lock = threading.RLock()
+remote_control_lock = threading.Lock()
 tasks: dict[str, dict[str, Any]] = {}
 running_processes: dict[str, subprocess.Popen] = {}
 approval_sessions: dict[str, AppServerSession] = {}
@@ -732,6 +735,20 @@ def ensure_runtime_files() -> None:
     AUTH_QR_DIR.mkdir(parents=True, exist_ok=True)
     if not api_token():
         set_api_token(secrets.token_urlsafe(32))
+    mode = read_options().get("codex_sandbox")
+    modes = ["read-only"]
+    if mode in ("workspace-write", "danger-full-access"):
+        modes.append("workspace-write")
+    if mode == "danger-full-access":
+        modes.append("danger-full-access")
+    # Remote clients can override config.toml, so enforce the ceiling as managed policy.
+    CODEX_REQUIREMENTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CODEX_REQUIREMENTS_PATH.write_text(
+        f"allowed_sandbox_modes = {json.dumps(modes)}\n"
+        'allowed_approval_policies = ["on-request"]\n'
+        'allowed_approvals_reviewers = ["user"]\n',
+        encoding="utf-8",
+    )
     CODEX_CONFIG_PATH.write_text(
         "\n".join(
             [
@@ -3502,6 +3519,58 @@ def codex_env() -> dict[str, str]:
     return env
 
 
+def run_remote_control_cli(*args: str) -> dict[str, Any]:
+    """Run the bundled CLI without the worker's Home Assistant credentials."""
+    env = codex_env()
+    env.pop("HA_TOKEN", None)
+    env.pop("HA_URL", None)
+    proc = subprocess.run(
+        [CODEX_BINARY, *args], cwd=CONFIG_ROOT, env=env,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=90,
+    )
+    result = json.loads(proc.stdout)
+    if not isinstance(result, dict):
+        raise ValueError("invalid Remote Control response")
+    return result
+
+
+@cache
+def prepare_remote_control_package(codex_home: Path) -> None:
+    """Select the worker's bundled CLI on the first Start in each worker process."""
+    selected = codex_home / "packages" / "app-server-daemon" / "current"
+    if selected.exists():
+        run_remote_control_cli("app-server", "daemon", "update", "--from-cli", "--yes")
+    else:
+        # A fresh host bootstraps from this CLI. Keep the default daemon updater
+        # off so that the worker image continues to own its version.
+        settings = codex_home / "app-server-daemon" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with settings.open("x", encoding="utf-8") as file:
+                json.dump({"updater": {"autoUpdateEnabled": False}}, file)
+        except FileExistsError:
+            pass
+
+
+def run_remote_control(action: str) -> dict[str, Any]:
+    """Start, pair, or stop the native host using the fixed CLI commands."""
+    if action == "start":
+        prepare_remote_control_package(CODEX_HOME)
+    return run_remote_control_cli("remote-control", action, "--json")
+
+
+def restore_remote_control() -> None:
+    """Restore a host that the administrator left enabled before the worker stopped."""
+    with remote_control_lock:
+        if not REMOTE_CONTROL_ENABLED_PATH.is_file() or read_options().get("codex_sandbox") == "read-only":
+            return
+        try:
+            if codex_login_status().get("status_ok"):
+                run_remote_control("start")
+        except (OSError, subprocess.SubprocessError, ValueError):
+            print("Could not restore Remote Control. Try starting it from Settings.", flush=True)
+
+
 def extract_session_id(obj: Any) -> str | None:
     """Return the authoritative Codex thread ID from one top-level JSON event."""
     if not isinstance(obj, dict) or obj.get("type") != "thread.started":
@@ -4169,7 +4238,13 @@ def run_task(task_id: str, prompt: str, session_id: str | None = None, reply: st
         proc = subprocess.Popen(
             args,
             cwd="/config",
-            env={**codex_env(), "HA_VERIFICATION_CAPABILITY": verification_capability, "HA_DATA_CAPABILITY": data_capability},
+            env={
+                **codex_env(),
+                # Native Remote Control must never attach to the worker's per-task server.
+                "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED": "1",
+                "HA_VERIFICATION_CAPABILITY": verification_capability,
+                "HA_DATA_CAPABILITY": data_capability,
+            },
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -4910,9 +4985,68 @@ def get_auth_status() -> Response:
 @require_auth
 def logout_auth() -> Response:
     """Sign Codex out; refused with 409 while a task is active."""
-    result = logout_codex()
+    if not remote_control_lock.acquire(blocking=False):
+        return jsonify({"ok": False, "error": "Wait for the Remote Control action to finish."}), 409
+    try:
+        # The native daemon can hold the account in memory after the CLI signs out.
+        if not active_task_id():
+            try:
+                REMOTE_CONTROL_ENABLED_PATH.unlink(missing_ok=True)
+                if (CODEX_HOME / "app-server-daemon" / "settings.json").is_file():
+                    run_remote_control("stop")
+            except (OSError, subprocess.SubprocessError, ValueError):
+                return jsonify({"ok": False, "error": "Could not stop Remote Control before signing out."}), 503
+        result = logout_codex()
+    finally:
+        remote_control_lock.release()
     status_code = 200 if result.get("ok") else 409 if active_task_id() else 500
     return jsonify(result), status_code
+
+
+@app.post("/remote-control/<any(start,pair,stop):action>")
+@require_auth
+def remote_control_action(action: str) -> Response:
+    """Start, pair, or stop the native host from the human Ingress UI."""
+    if not is_ingress_request():
+        return jsonify({"ok": False, "error": "Open Remote Control settings through Home Assistant Ingress."}), 403
+    if not request.is_json:
+        return jsonify({"ok": False, "error": "Expected a JSON request."}), 415
+    if not remote_control_lock.acquire(blocking=False):
+        return jsonify({"ok": False, "error": "Wait for the Remote Control action to finish."}), 409
+    try:
+        if action != "stop" and read_options().get("codex_sandbox") == "read-only":
+            return jsonify({"ok": False, "error": "Use the worker chat while the sandbox is set to read-only."}), 409
+        if action == "start" and not codex_login_status().get("status_ok"):
+            return jsonify({"ok": False, "error": "Sign in to ChatGPT before starting Remote Control."}), 409
+        if action == "stop":
+            REMOTE_CONTROL_ENABLED_PATH.unlink(missing_ok=True)
+        result = run_remote_control(action)
+        if action == "start":
+            REMOTE_CONTROL_ENABLED_PATH.touch()
+    except subprocess.TimeoutExpired:
+        return jsonify({"ok": False, "error": "Remote Control timed out. Try the action again."}), 504
+    except (OSError, subprocess.SubprocessError, ValueError):
+        errors = {
+            "start": "Could not start Remote Control. Check your ChatGPT sign-in and try again.",
+            "pair": "Could not create a pairing code. Start the host and try pairing again.",
+            "stop": "Could not stop Remote Control. Try again.",
+        }
+        return jsonify({"ok": False, "error": errors[action]}), 503
+    finally:
+        remote_control_lock.release()
+    if action == "pair":
+        code, expiry = result.get("manualPairingCode"), result.get("expiresAt")
+        if not isinstance(code, str) or not code.strip() or not isinstance(expiry, int) or expiry <= time.time():
+            return jsonify({"ok": False, "error": "Codex did not return a valid pairing code. Try pairing again."}), 502
+        response = jsonify({"ok": True, "code": code, "expires_at": expiry})
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    if action == "start":
+        message = ("Remote Control is still connecting. Try pairing in a moment."
+                   if result.get("status") == "connecting" else "Remote Control started. Pair a device to connect.")
+    else:
+        message = "Remote Control stopped."
+    return jsonify({"ok": True, "message": message})
 
 
 @app.get("/tasks")
@@ -5529,6 +5663,7 @@ def main() -> None:
     prepare_ha_docs()
     threading.Thread(target=ha_docs_refresh_loop, daemon=True).start()
     auto_start_login_if_needed()
+    threading.Thread(target=restore_remote_control, daemon=True).start()
     threading.Thread(target=stdin_reader, daemon=True).start()
     # Messages that were waiting when the worker stopped carry on in order.
     start_next_queued()

@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 import types
 import unittest
 from pathlib import Path
@@ -596,8 +597,8 @@ class ModelSelectionTests(unittest.TestCase):
 class RuntimeConfigTests(unittest.TestCase):
     """The Codex configuration the worker writes when it starts."""
 
-    def test_runtime_config_disables_startup_update_check(self) -> None:
-        """The config.toml the worker writes turns off the CLI's update check on startup."""
+    def test_runtime_config_manages_sandbox_and_approvals(self) -> None:
+        """Startup enforces each configured sandbox ceiling through the managed CLI policy."""
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             with (
@@ -605,13 +606,22 @@ class RuntimeConfigTests(unittest.TestCase):
                 patch.object(server, "DATA_ROOT", root),
                 patch.object(server, "AUTH_QR_DIR", root / "auth-qr"),
                 patch.object(server, "CODEX_CONFIG_PATH", root / "codex-home" / "config.toml"),
+                patch.object(server, "CODEX_REQUIREMENTS_PATH", root / "etc" / "requirements.toml"),
                 patch.object(server, "task_root", return_value=root / "tasks"),
                 patch.object(server, "api_token", return_value="configured"),
             ):
-                server.ensure_runtime_files()
-                config = (root / "codex-home" / "config.toml").read_text(encoding="utf-8")
-
-        self.assertIn("check_for_update_on_startup = false", config)
+                modes = ["read-only", "workspace-write", "danger-full-access"]
+                for index, mode in enumerate(modes):
+                    with self.subTest(mode=mode), patch.object(server, "read_options", return_value={"codex_sandbox": mode}):
+                        server.ensure_runtime_files()
+                        config = tomllib.loads(server.CODEX_CONFIG_PATH.read_text(encoding="utf-8"))
+                        requirements = tomllib.loads(server.CODEX_REQUIREMENTS_PATH.read_text(encoding="utf-8"))
+                        self.assertFalse(config["check_for_update_on_startup"])
+                        self.assertEqual(requirements, {
+                            "allowed_sandbox_modes": modes[:index + 1],
+                            "allowed_approval_policies": ["on-request"],
+                            "allowed_approvals_reviewers": ["user"],
+                        })
 
 
 class HealthRouteTests(unittest.TestCase):

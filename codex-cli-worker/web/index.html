@@ -368,6 +368,21 @@
         </div>
         <div id="login-card"></div>
       </section>
+      <section aria-labelledby="remote-control-heading">
+        <h3 id="remote-control-heading">Native Remote Control</h3>
+        <p class="muted">
+          I recommend using this app’s chat for Home Assistant changes.
+          Native Remote Control sessions run directly in Codex and skip the worker’s
+          automatic backups, configuration checks, entity verification, and live
+          dashboard screenshots, including Fully Kiosk captures.
+        </p>
+        <div class="settings-actions">
+          <button type="button" data-remote-control="start">Start Remote Control</button>
+          <button type="button" data-remote-control="pair" class="subtle">Pair a device</button>
+          <button type="button" data-remote-control="stop" class="subtle">Stop Remote Control</button>
+        </div>
+        <p id="remote-control-result" role="status" class="muted" hidden></p>
+      </section>
       <section>
         <h3>Browser permissions</h3>
         <p class="muted">Requests you chose to remember for a dashboard. Revoking a permission stops captures using saved access.</p>

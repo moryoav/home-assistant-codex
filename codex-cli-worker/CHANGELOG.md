@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.87
+
+- Added optional Native Remote Control in **Settings** with controls to start the host, pair a device, and stop it.
+- Restored Remote Control when the worker starts if it was left enabled. Applied the worker's sandbox limit and native user approvals to remote sessions.
+- Added a Settings reminder to use the worker chat for automatic backups, configuration checks, entity verification, and dashboard screenshots, including Fully Kiosk captures.
+
+Update the worker app to **0.1.87** to use Native Remote Control.
+
 ## 0.1.86
 
 - Fixed the deprecated Supervisor API token warning in Home Assistant 2026.12. The Codex integration uses Home Assistant's managed Supervisor connection for worker discovery and Core diagnostic logs.

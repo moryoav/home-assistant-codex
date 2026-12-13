@@ -114,7 +114,8 @@ function scriptPath(value) {
 function scriptErrorMessage(text) {
   // Apply the worker's labeled credential redactions before this text becomes a grouping key.
   const safe = text
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+|(?<![\w/])\/\/\S+/gi, url =>
+    // Try each run of scheme characters once, even if it contains many word boundaries.
+    .replace(/(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/\S+|(?<![\w/])\/\/\S+/gi, url =>
       scriptPath(url.startsWith('//') ? `https:${url}` : url) || '[URL]')
     .replace(/(authorization:\s*bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[redacted]')
     .replace(/((?:api[_-]?key|token)['"\s:=]+)[A-Za-z0-9._~+/=-]{16,}/gi, '$1[redacted]');

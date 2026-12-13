@@ -214,7 +214,7 @@ async function inspect(input) {
   let stage = 'launch';
   let browser, activePage, activeViewport;
   const objectErrors = new Map();
-  const priorObjectSources = new Set();
+  let priorObjectSources = new Set();
   let newObjectSources = 0;
   let newObjectPreviews = 0;
   /** Use the same identity for reported findings and their deferred previews. */
@@ -258,12 +258,15 @@ async function inspect(input) {
     const key = JSON.stringify([location.url, location.line, location.column]);
     let group = objectErrors.get(key);
     if (!group) {
-      const knownSource = priorObjectSources.has(key);
+      const [shownSource] = scriptLocations(location);
+      const sourceKey = shownSource ? JSON.stringify(shownSource) : key;
+      // Reuse one slot per previously reported source while matching this viewport by full URL.
+      const knownSource = priorObjectSources.delete(sourceKey);
       if (!knownSource && newObjectSources >= MAX_FINDINGS) {
         if (!details) addScriptError(unspecifiedObjectError, scriptLocations(location));
         return;
       }
-      group = {location, reports: 0, previewCount: 0, previews: new Map()};
+      group = {location, sourceKey, reports: 0, previewCount: 0, previews: new Map()};
       objectErrors.set(key, group);
       if (!knownSource) newObjectSources++;
     }
@@ -287,8 +290,9 @@ async function inspect(input) {
 
   /** Use previews only where the page session accounts for every report at that source. */
   const flushObjectErrors = () => {
-    for (const [source, group] of objectErrors) {
-      if (group.reports) priorObjectSources.add(source);
+    const reportedSources = new Set();
+    for (const group of objectErrors.values()) {
+      if (group.reports) reportedSources.add(group.sourceKey);
       let remaining = group.reports;
       let fallbackOrder = group.firstOrder;
       // Playwright also reports errors from workers, which can share a source
@@ -307,6 +311,7 @@ async function inspect(input) {
       if (remaining) addScriptError(unspecifiedObjectError, scriptLocations(group.location), remaining, fallbackOrder);
     }
     objectErrors.clear();
+    priorObjectSources = reportedSources;
     newObjectSources = 0;
     newObjectPreviews = 0;
   };

@@ -141,6 +141,11 @@ async function main() {
       `);
       return;
     }
+    if (request.url.startsWith('/local/repeated-source.js?')) {
+      response.setHeader('Content-Type', 'text/javascript');
+      response.end("Promise.reject({code: 'fixture_repeated_query_source'});");
+      return;
+    }
     if (['/browser_mod.js', '/custom_icons/main.js', '/integration-a/frontend.js?v=123'].includes(request.url)) {
       response.setHeader('Content-Type', 'text/javascript');
       response.end('window.loadedAssets = (window.loadedAssets || 0) + 1;'); return;
@@ -225,11 +230,16 @@ async function main() {
               for (let i = 0; i < 40; i++) rejectFixture('fixture_mobile_' + i);
             }
             rejectFixture('fixture_both_viewports');` : ''}
-            ${noisy === 'separate-sources' ? `
+            ${noisy === 'separate-sources' || noisy === 'query-sources' ? `
             if (innerWidth < 1000) {
               ${Array.from({length: 40}, (_, i) => `Promise.reject({code: 'fixture_source_${i}'});`).join('\n')}
             }
-            Promise.reject({code: 'fixture_repeated_source'});` : ''}
+            ${noisy === 'separate-sources' ? "Promise.reject({code: 'fixture_repeated_source'});" : `
+            setTimeout(() => {
+              const repeatedScript = document.createElement('script');
+              repeatedScript.src = '/local/repeated-source.js?width=' + innerWidth;
+              document.body.append(repeatedScript);
+            }, 50);`}` : ''}
             ${bad ? `send({type:'call_service',domain:'light',service:'turn_on'});
             // A reused ID is refused, as Core would, and the connection keeps working.
             ws.send(JSON.stringify({id:1,type:'get_states'}));
@@ -532,6 +542,11 @@ async function main() {
     assert.equal(repeatedSource.findings[0].message, 'Dashboard script error (fixture_repeated_source)');
     assert.equal(repeatedSource.findings[0].count, 2);
     assert.deepEqual(repeatedSource.findings[0].viewports, ['desktop', 'mobile']);
+    noisy = 'query-sources';
+    const repeatedQuery = await inspect(input);
+    assert.equal(repeatedQuery.findings[0].message, 'Dashboard script error (fixture_repeated_query_source)');
+    assert.equal(repeatedQuery.findings[0].count, 2);
+    assert.deepEqual(repeatedQuery.findings[0].viewports, ['desktop', 'mobile']);
     noisy = null;
     fillConditions = true;
     const beforeConditions = upstream.filter(type => type === 'subscribe_condition').length;

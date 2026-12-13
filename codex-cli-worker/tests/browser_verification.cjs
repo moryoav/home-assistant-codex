@@ -234,8 +234,8 @@ async function main() {
               for (let i = 0; i < 40; i++) rejectFixture('fixture_mobile_' + i);
             }
             rejectFixture('fixture_both_viewports');` : ''}
-            ${['separate-sources', 'query-sources', 'query-then-exact'].includes(noisy) ? `
-            if (innerWidth < 1000) {
+            ${['separate-sources', 'query-sources', 'query-then-exact', 'query-preview-budget'].includes(noisy) ? `
+            if (innerWidth < 1000 && ${noisy !== 'query-preview-budget'}) {
               ${Array.from({length: 40}, (_, i) => `Promise.reject({code: 'fixture_source_${i}'});`).join('\n')}
             }
             ${noisy === 'separate-sources' ? "Promise.reject({code: 'fixture_repeated_source'});" : `
@@ -246,7 +246,11 @@ async function main() {
                 if (onload) script.onload = onload;
                 document.body.append(script);
               }
-              if (${noisy === 'query-then-exact'} && innerWidth < 1000) {
+              if (${noisy === 'query-preview-budget'}) {
+                loadSource('version=1', () => loadSource('version=2', () => setTimeout(() => {
+                  for (let i = 0; i < 39; i++) Promise.reject({code: 'fixture_pending_preview_' + i});
+                })));
+              } else if (${noisy === 'query-then-exact'} && innerWidth < 1000) {
                 loadSource('mobile_only=1', () => setTimeout(() => loadSource('width=1440')));
               } else loadSource('width=' + innerWidth);
             }, 50);`}` : ''}
@@ -564,6 +568,11 @@ async function main() {
     assert.equal(repeatedExact.findings[0].message, 'Dashboard script error (fixture_repeated_query_source)');
     assert.equal(repeatedExact.findings[0].count, 2);
     assert.deepEqual(repeatedExact.findings[0].viewports, ['desktop', 'mobile']);
+    noisy = 'query-preview-budget';
+    const previewBudget = await inspect(input);
+    assert.equal(previewBudget.findings.find(item => item.message === 'Dashboard script error (fixture_repeated_query_source)')?.count, 4);
+    assert.equal(previewBudget.findings.find(item => item.message === 'Dashboard script error (fixture_pending_preview_38)')?.count, 2);
+    assert.equal(previewBudget.findings_omitted, 0);
     noisy = null;
     fillConditions = true;
     const beforeConditions = upstream.filter(type => type === 'subscribe_condition').length;

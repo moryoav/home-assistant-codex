@@ -218,7 +218,7 @@ async function inspect(input) {
   let priorExactObjectSources = new Set();
   let priorShownObjectSources = new Set();
   let newObjectSources = 0;
-  let newObjectPreviews = 0;
+  const newObjectPreviews = new Set();
   /** Use the same identity for reported findings and their deferred previews. */
   const findingKey = (kind, message, details) => JSON.stringify([kind, message, details]);
   /**
@@ -282,11 +282,11 @@ async function inspect(input) {
     const normalized = {message: scriptErrorMessage(details.message || 'Object'), locations: details.locations};
     const signature = findingKey('dashboard', normalized.message, {script_locations: normalized.locations});
     const preview = group.previews.get(signature);
-    const alreadyReported = findings.has(signature);
+    const alreadyRetained = findings.has(signature) || newObjectPreviews.has(signature);
     if (preview) preview.count++;
-    else if (alreadyReported || newObjectPreviews < MAX_FINDINGS) {
+    else if (alreadyRetained || newObjectPreviews.size < MAX_FINDINGS) {
       group.previews.set(signature, {...normalized, count: 1, order});
-      if (!alreadyReported) newObjectPreviews++;
+      if (!alreadyRetained) newObjectPreviews.add(signature);
     } else group.firstDiscardedOrder ??= order;
   };
 
@@ -319,7 +319,7 @@ async function inspect(input) {
     priorExactObjectSources = exactSources;
     priorShownObjectSources = shownSources;
     newObjectSources = 0;
-    newObjectPreviews = 0;
+    newObjectPreviews.clear();
   };
   /** Keep the earliest findings even when object details were collected later. */
   const evidence = () => {

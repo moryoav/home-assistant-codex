@@ -214,6 +214,8 @@ async function inspect(input) {
   let stage = 'launch';
   let browser, activePage, activeViewport;
   const objectErrors = new Map();
+  const priorObjectSources = new Set();
+  let newObjectSources = 0;
   let newObjectPreviews = 0;
   /** Use the same identity for reported findings and their deferred previews. */
   const findingKey = (kind, message, details) => JSON.stringify([kind, message, details]);
@@ -256,12 +258,14 @@ async function inspect(input) {
     const key = JSON.stringify([location.url, location.line, location.column]);
     let group = objectErrors.get(key);
     if (!group) {
-      if (objectErrors.size >= MAX_FINDINGS) {
+      const knownSource = priorObjectSources.has(key);
+      if (!knownSource && newObjectSources >= MAX_FINDINGS) {
         if (!details) addScriptError(unspecifiedObjectError, scriptLocations(location));
         return;
       }
       group = {location, reports: 0, previewCount: 0, previews: new Map()};
       objectErrors.set(key, group);
+      if (!knownSource) newObjectSources++;
     }
     const order = nextFindingOrder++;
     if (!details) {
@@ -283,7 +287,8 @@ async function inspect(input) {
 
   /** Use previews only where the page session accounts for every report at that source. */
   const flushObjectErrors = () => {
-    for (const group of objectErrors.values()) {
+    for (const [source, group] of objectErrors) {
+      if (group.reports) priorObjectSources.add(source);
       let remaining = group.reports;
       let fallbackOrder = group.firstOrder;
       // Playwright also reports errors from workers, which can share a source
@@ -302,6 +307,7 @@ async function inspect(input) {
       if (remaining) addScriptError(unspecifiedObjectError, scriptLocations(group.location), remaining, fallbackOrder);
     }
     objectErrors.clear();
+    newObjectSources = 0;
     newObjectPreviews = 0;
   };
   /** Keep the earliest findings even when object details were collected later. */

@@ -225,6 +225,11 @@ async function main() {
               for (let i = 0; i < 40; i++) rejectFixture('fixture_mobile_' + i);
             }
             rejectFixture('fixture_both_viewports');` : ''}
+            ${noisy === 'separate-sources' ? `
+            if (innerWidth < 1000) {
+              ${Array.from({length: 40}, (_, i) => `Promise.reject({code: 'fixture_source_${i}'});`).join('\n')}
+            }
+            Promise.reject({code: 'fixture_repeated_source'});` : ''}
             ${bad ? `send({type:'call_service',domain:'light',service:'turn_on'});
             // A reused ID is refused, as Core would, and the connection keeps working.
             ws.send(JSON.stringify({id:1,type:'get_states'}));
@@ -522,6 +527,11 @@ async function main() {
     assert.equal(bothViewports.findings[0].message, 'Dashboard script error (fixture_both_viewports)');
     assert.equal(bothViewports.findings[0].count, 2);
     assert.deepEqual(bothViewports.findings[0].viewports, ['desktop', 'mobile']);
+    noisy = 'separate-sources';
+    const repeatedSource = await inspect(input);
+    assert.equal(repeatedSource.findings[0].message, 'Dashboard script error (fixture_repeated_source)');
+    assert.equal(repeatedSource.findings[0].count, 2);
+    assert.deepEqual(repeatedSource.findings[0].viewports, ['desktop', 'mobile']);
     noisy = null;
     fillConditions = true;
     const beforeConditions = upstream.filter(type => type === 'subscribe_condition').length;

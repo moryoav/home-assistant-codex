@@ -143,7 +143,9 @@ async function main() {
     }
     if (request.url.startsWith('/local/repeated-source.js?')) {
       response.setHeader('Content-Type', 'text/javascript');
-      response.end("Promise.reject({code: 'fixture_repeated_query_source'});");
+      const code = new URL(request.url, 'http://fixture').searchParams.has('mobile_only')
+        ? 'fixture_mobile_query_source' : 'fixture_repeated_query_source';
+      response.end(`Promise.reject({code: ${JSON.stringify(code)}});`);
       return;
     }
     if (['/browser_mod.js', '/custom_icons/main.js', '/integration-a/frontend.js?v=123'].includes(request.url)) {
@@ -230,15 +232,21 @@ async function main() {
               for (let i = 0; i < 40; i++) rejectFixture('fixture_mobile_' + i);
             }
             rejectFixture('fixture_both_viewports');` : ''}
-            ${noisy === 'separate-sources' || noisy === 'query-sources' ? `
+            ${['separate-sources', 'query-sources', 'query-then-exact'].includes(noisy) ? `
             if (innerWidth < 1000) {
               ${Array.from({length: 40}, (_, i) => `Promise.reject({code: 'fixture_source_${i}'});`).join('\n')}
             }
             ${noisy === 'separate-sources' ? "Promise.reject({code: 'fixture_repeated_source'});" : `
             setTimeout(() => {
-              const repeatedScript = document.createElement('script');
-              repeatedScript.src = '/local/repeated-source.js?width=' + innerWidth;
-              document.body.append(repeatedScript);
+              function loadSource(query, onload) {
+                const script = document.createElement('script');
+                script.src = '/local/repeated-source.js?' + query;
+                if (onload) script.onload = onload;
+                document.body.append(script);
+              }
+              if (${noisy === 'query-then-exact'} && innerWidth < 1000) {
+                loadSource('mobile_only=1', () => setTimeout(() => loadSource('width=1440')));
+              } else loadSource('width=' + innerWidth);
             }, 50);`}` : ''}
             ${bad ? `send({type:'call_service',domain:'light',service:'turn_on'});
             // A reused ID is refused, as Core would, and the connection keeps working.
@@ -547,6 +555,11 @@ async function main() {
     assert.equal(repeatedQuery.findings[0].message, 'Dashboard script error (fixture_repeated_query_source)');
     assert.equal(repeatedQuery.findings[0].count, 2);
     assert.deepEqual(repeatedQuery.findings[0].viewports, ['desktop', 'mobile']);
+    noisy = 'query-then-exact';
+    const repeatedExact = await inspect(input);
+    assert.equal(repeatedExact.findings[0].message, 'Dashboard script error (fixture_repeated_query_source)');
+    assert.equal(repeatedExact.findings[0].count, 2);
+    assert.deepEqual(repeatedExact.findings[0].viewports, ['desktop', 'mobile']);
     noisy = null;
     fillConditions = true;
     const beforeConditions = upstream.filter(type => type === 'subscribe_condition').length;

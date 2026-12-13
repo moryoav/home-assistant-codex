@@ -215,7 +215,8 @@ async function inspect(input) {
   let stage = 'launch';
   let browser, activePage, activeViewport;
   const objectErrors = new Map();
-  let priorObjectSources = new Set();
+  let priorExactObjectSources = new Set();
+  let priorShownObjectSources = new Set();
   let newObjectSources = 0;
   let newObjectPreviews = 0;
   /** Use the same identity for reported findings and their deferred previews. */
@@ -261,8 +262,8 @@ async function inspect(input) {
     if (!group) {
       const [shownSource] = scriptLocations(location);
       const sourceKey = shownSource ? JSON.stringify(shownSource) : key;
-      // Reuse one slot per previously reported source while matching this viewport by full URL.
-      const knownSource = priorObjectSources.delete(sourceKey);
+      // A query variant can reuse a displayed source without taking the exact URL's slot.
+      const knownSource = priorExactObjectSources.delete(key) || priorShownObjectSources.delete(sourceKey);
       if (!knownSource && newObjectSources >= MAX_FINDINGS) {
         if (!details) addScriptError(unspecifiedObjectError, scriptLocations(location));
         return;
@@ -291,9 +292,12 @@ async function inspect(input) {
 
   /** Use previews only where the page session accounts for every report at that source. */
   const flushObjectErrors = () => {
-    const reportedSources = new Set();
-    for (const group of objectErrors.values()) {
-      if (group.reports) reportedSources.add(group.sourceKey);
+    const exactSources = new Set(), shownSources = new Set();
+    for (const [key, group] of objectErrors) {
+      if (group.reports) {
+        exactSources.add(key);
+        shownSources.add(group.sourceKey);
+      }
       let remaining = group.reports;
       let fallbackOrder = group.firstOrder;
       // Playwright also reports errors from workers, which can share a source
@@ -312,7 +316,8 @@ async function inspect(input) {
       if (remaining) addScriptError(unspecifiedObjectError, scriptLocations(group.location), remaining, fallbackOrder);
     }
     objectErrors.clear();
-    priorObjectSources = reportedSources;
+    priorExactObjectSources = exactSources;
+    priorShownObjectSources = shownSources;
     newObjectSources = 0;
     newObjectPreviews = 0;
   };

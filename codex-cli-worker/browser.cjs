@@ -134,11 +134,11 @@ function scriptLocations(location, stack = '') {
 }
 
 /** Collect Chromium's own preview of an uncaught object without evaluating it in the page. */
-async function watchObjectExceptions(context, page, exceptions) {
+async function watchObjectExceptions(context, page, onException) {
   try {
     const session = await context.newCDPSession(page);
     session.on('Runtime.exceptionThrown', ({exceptionDetails: {exception, stackTrace}}) => {
-      if (exception?.description !== 'Object' || exceptions.length >= MAX_FINDINGS) return;
+      if (exception?.description !== 'Object') return;
       const frames = stackTrace?.callFrames.slice(0, 4) ?? [];
       if (!frames.length) return;
       const properties = exception.preview?.properties ?? [];
@@ -146,8 +146,8 @@ async function watchObjectExceptions(context, page, exceptions) {
         (prop.type === 'string' || (name === 'code' && prop.type === 'number')))?.value?.trim();
       const message = field('message');
       const code = field('code');
-      exceptions.push({
-        frame: frames[0],
+      const {url, lineNumber, columnNumber} = frames[0];
+      onException({url, line: lineNumber, column: columnNumber}, {
         message: code ? `${message || 'Dashboard script error'} (${code})` : message,
         locations: frames.map(({url, lineNumber, columnNumber}) =>
           scriptLocation(url, lineNumber + 1, columnNumber + 1)).filter(Boolean),
@@ -195,8 +195,8 @@ async function inspect(input) {
   const resourceLabel = url => `${url.origin === origin ? '' : url.host}${url.pathname}`;
   let stage = 'launch';
   let browser, activePage, activeViewport;
-  const objectErrors = [];
-  let objectExceptions = [];
+  const objectErrors = [], objectExceptions = [];
+  let matchObjectErrors = true;
   /**
    * Record a finding, counting repeats and the viewports it was seen in, and
    * add its message to the errors or blocked list when one is given. Messages
@@ -231,15 +231,35 @@ async function inspect(input) {
     add(errors, message, 'dashboard', { script_locations: locations });
   };
 
-  /** Match each deferred Playwright report with at most one Chromium preview from this viewport. */
-  const reportObjectErrors = () => {
-    for (const location of objectErrors.splice(0)) {
-      const index = objectExceptions.findIndex(({frame}) => frame.url === location.url &&
-        frame.lineNumber === location.line && frame.columnNumber === location.column);
-      const match = index === -1 ? undefined : objectExceptions.splice(index, 1)[0];
-      addScriptError(match?.message || 'Object', match?.locations ?? scriptLocations(location));
+  /** Preserve Playwright reports that did not receive a matching Chromium preview. */
+  const flushObjectErrors = () => {
+    for (const {location} of objectErrors.splice(0)) addScriptError('Object', scriptLocations(location));
+    objectExceptions.length = 0;
+  };
+
+  /** Pair reports as they arrive so repeated errors count toward one finding. */
+  const recordObjectError = (location, details) => {
+    if (matchObjectErrors) {
+      const pending = details ? objectExceptions : objectErrors;
+      const counterparts = details ? objectErrors : objectExceptions;
+      const index = counterparts.findIndex(({location: other}) => other.url === location.url &&
+        other.line === location.line && other.column === location.column);
+      if (index !== -1) {
+        const [counterpart] = counterparts.splice(index, 1);
+        const exception = details ?? counterpart.details;
+        addScriptError(exception.message || 'Object', exception.locations);
+        return;
+      }
+      if (pending.length < MAX_FINDINGS) {
+        pending.push({location, details});
+        return;
+      }
+      // After dropping an event, a later preview at the same source could be
+      // paired with the wrong report. Keep the generic evidence for this viewport.
+      matchObjectErrors = false;
+      flushObjectErrors();
     }
-    objectExceptions = [];
+    if (!details) addScriptError('Object', scriptLocations(location));
   };
   /** Return the errors, blocked items, and findings gathered so far. */
   const evidence = () => ({errors, blocked, findings: [...findings.values()], findings_omitted: omitted, ...permissions.evidence()});
@@ -263,8 +283,7 @@ async function inspect(input) {
       if (event.page() !== activePage) return;
       const error = event.error();
       const location = event.location();
-      if (error.message === 'Object' && !error.stack && objectErrors.length < MAX_FINDINGS)
-        objectErrors.push(location);
+      if (error.message === 'Object' && !error.stack) recordObjectError(location);
       else addScriptError(error.message, scriptLocations(location, error.stack));
     });
     // Intercepted documents need explicit local access on recent Chromium.
@@ -466,8 +485,11 @@ async function inspect(input) {
       const page = await context.newPage();
       activePage = page;
       activeViewport = {name, width, height};
+      matchObjectErrors = true;
       await page.setViewportSize({ width, height });
-      await watchObjectExceptions(context, page, objectExceptions);
+      await watchObjectExceptions(context, page, (location, details) => {
+        if (page === activePage) recordObjectError(location, details);
+      });
       page.on('console', msg => {
         if (msg.type() !== 'error') return;
         const text = msg.text();
@@ -526,7 +548,7 @@ async function inspect(input) {
       screenshots.push({ name, file, width, height, ...layout });
       await page.close();
       activePage = undefined;
-      reportObjectErrors();
+      flushObjectErrors();
       closeUpstreams();
     }
     await context.close();
@@ -540,7 +562,7 @@ async function inspect(input) {
         screenshots.push({...activeViewport, file});
       } catch (_) { /* The page may already have crashed. */ }
     }
-    reportObjectErrors();
+    flushObjectErrors();
     return boundedResult({ status: 'unavailable', stage, ...evidence(), screenshots,
       message: `Dashboard verification could not finish during ${stage}.` + policyNote() });
   } finally {

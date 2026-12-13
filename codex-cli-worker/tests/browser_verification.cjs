@@ -114,6 +114,8 @@ async function main() {
         "reject({message: 'Fixture rejection http://fixture-user:fixture-password@host/media/frame?t=fixture-signature#f', code: 'render_failed', extra: 'fixture-private-field'});",
         "reject({code: 'code_only'});",
         "reject({get message() { console.error('fixture-getter-ran'); return 'fixture-private-field'; }});",
+        "for (let i = 0; i < 45; i++) reject({code: 'repeat_failure'});",
+        "reject({message: 'Fixture rejection after repeats'});",
       ].join('\n'));
       return;
     }
@@ -441,6 +443,8 @@ async function main() {
     assert.equal(second.findings.find(item => item.message === 'Dashboard script error (code_only)')?.count, 2);
     assert.equal(second.findings.find(item => item.message === 'Unspecified dashboard script error (Object)' &&
       item.script_locations?.[0]?.line === 6)?.count, 2);
+    assert.equal(second.findings.find(item => item.message === 'Dashboard script error (repeat_failure)')?.count, 90);
+    assert.equal(second.findings.find(item => item.message === 'Fixture rejection after repeats')?.count, 2);
     assert.doesNotMatch(JSON.stringify(second), /fixture-user|fixture-password|fixture-signature|fixture-fragment|fixture-private-field|fixture-getter-ran/);
     assert(second.findings.some(item => item.message.startsWith('Redirect /local/redirect.js') && item.permission_status === 'unavailable'));
     assert.equal(redirectedRequests, 0);

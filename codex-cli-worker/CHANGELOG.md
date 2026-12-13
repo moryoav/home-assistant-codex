@@ -2,7 +2,7 @@
 
 ## 0.1.88
 
-- Improved dashboard verification for script errors reported as `Object`. The report shows the available error message, code, and source locations with credentials and sensitive URL details removed.
+- Improved dashboard verification for script errors reported as `Object`. The report shows the available error message, code, and source locations. It strips sensitive URL details and redacts recognized credentials.
 
 Update the worker app to **0.1.88** for these diagnostics.
 

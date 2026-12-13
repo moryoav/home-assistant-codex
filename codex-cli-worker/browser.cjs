@@ -192,8 +192,9 @@ async function inspect(input) {
   // Core's WebSocket is opened with Node's built-in client (Node.js 22 or newer).
   if (typeof WebSocket !== 'function')
     return { status: 'unavailable', stage: 'launch', message: 'Dashboard verification needs Node.js 22 or newer for its Home Assistant connection.' };
-  const errors = [], blocked = [], screenshots = [];
+  const errors = 'errors', blocked = 'blocked', screenshots = [];
   const findings = new Map();
+  let nextFindingOrder = 0;
   // Share the condition limit across sockets so opening another cannot bypass it.
   const conditionBudget = {active: 0, limit: LIMITS.condition_subscriptions};
   let omitted = 0;
@@ -215,20 +216,21 @@ async function inspect(input) {
   const objectErrors = new Map();
   let distinctObjectPreviews = 0;
   /**
-   * Record a finding, counting repeats and the viewports it was seen in, and
-   * add its message to the errors or blocked list when one is given. Messages
-   * are cut to 300 characters; past 40 different findings, new ones are only
-   * counted as omitted.
+   * Record a bounded message, its occurrences, and the viewports where it appeared.
+   * Deferred object errors have their own capture limit and can precede later findings.
    */
-  const add = (list, value, kind = list === errors ? 'dashboard' : 'policy', details = {}, count = 1) => {
+  const add = (list, value, kind = list === errors ? 'dashboard' : 'policy', details = {}, count = 1, deferredOrder) => {
     const message = String(value).slice(0, MAX_FINDING_MESSAGE_LENGTH);
     const key = JSON.stringify([kind, message, details]);
-    let finding = findings.get(key);
-    if (!finding) {
-      if (findings.size >= MAX_FINDINGS) { omitted += count; return; }
-      finding = {kind, message, count: 0, viewports: [], ...details}; findings.set(key, finding);
-      if (list && !list.includes(message)) list.push(message);
+    const order = deferredOrder ?? nextFindingOrder++;
+    let record = findings.get(key);
+    if (!record) {
+      if (deferredOrder === undefined && findings.size >= MAX_FINDINGS) { omitted += count; return; }
+      record = {list, order, finding: {kind, message, count: 0, viewports: [], ...details}};
+      findings.set(key, record);
     }
+    record.order = Math.min(record.order, order);
+    const {finding} = record;
     finding.count += count;
     if (activeViewport && !finding.viewports.includes(activeViewport.name)) finding.viewports.push(activeViewport.name);
   };
@@ -242,8 +244,8 @@ async function inspect(input) {
     add(kind === 'diagnostic' ? null : blocked, message, kind, details);
   };
   /** Record a sanitized error message with its source locations. */
-  const addScriptError = (message, locations, count = 1) => {
-    add(errors, message, 'dashboard', { script_locations: locations }, count);
+  const addScriptError = (message, locations, count = 1, order) => {
+    add(errors, message, 'dashboard', { script_locations: locations }, count, order);
   };
   const unspecifiedObjectError = scriptErrorMessage('Object');
 
@@ -259,7 +261,9 @@ async function inspect(input) {
       group = {location, reports: 0, previewCount: 0, previews: new Map()};
       objectErrors.set(key, group);
     }
+    const order = nextFindingOrder++;
     if (!details) {
+      group.firstOrder ??= order;
       group.reports++;
       return;
     }
@@ -269,7 +273,7 @@ async function inspect(input) {
     const preview = group.previews.get(signature);
     if (preview) preview.count++;
     else if (distinctObjectPreviews < MAX_FINDINGS) {
-      group.previews.set(signature, {...normalized, count: 1});
+      group.previews.set(signature, {...normalized, count: 1, order});
       distinctObjectPreviews++;
     }
   };
@@ -281,19 +285,31 @@ async function inspect(input) {
       // Playwright also reports errors from workers, which can share a source
       // with the page but are absent from the page's DevTools session.
       if (group.reports === group.previewCount) {
+        let first = true;
         for (const preview of group.previews.values()) {
-          addScriptError(preview.message, preview.locations, preview.count);
+          const order = first ? group.firstOrder : Math.max(group.firstOrder, preview.order);
+          addScriptError(preview.message, preview.locations, preview.count, order);
+          first = false;
           remaining -= preview.count;
         }
       }
-      if (remaining) addScriptError(unspecifiedObjectError, scriptLocations(group.location), remaining);
+      if (remaining) addScriptError(unspecifiedObjectError, scriptLocations(group.location), remaining, group.firstOrder);
     }
     objectErrors.clear();
     distinctObjectPreviews = 0;
   };
-  /** Return the errors, blocked items, and findings gathered so far. */
-  const evidence = () => ({errors, blocked, findings: [...findings.values()], findings_omitted: omitted, ...permissions.evidence()});
-  const policyNote = () => blocked.length
+  /** Keep the earliest findings even when object details were collected later. */
+  const evidence = () => {
+    const ordered = [...findings.values()].sort((left, right) => left.order - right.order);
+    const kept = ordered.slice(0, MAX_FINDINGS);
+    const messages = list => [...new Set(kept.filter(record => record.list === list).map(record => record.finding.message))];
+    return {
+      errors: messages(errors), blocked: messages(blocked), findings: kept.map(record => record.finding),
+      findings_omitted: ordered.slice(MAX_FINDINGS).reduce((total, record) => total + record.finding.count, omitted),
+      ...permissions.evidence(),
+    };
+  };
+  const policyNote = result => result.blocked.length
     ? ' Some requests could not run in the inspection browser. See the findings for details.' : '';
   try {
     browser = await chromium.launch({
@@ -581,8 +597,9 @@ async function inspect(input) {
       closeUpstreams();
     }
     await context.close();
-    return boundedResult({ status: errors.length || blocked.length || omitted ? 'issues' : 'captured', ...evidence(), screenshots,
-      message: 'Screenshots captured for visual inspection. This is not proof of correct layout or automation behavior.' + policyNote() });
+    const result = evidence();
+    return boundedResult({ status: result.errors.length || result.blocked.length || result.findings_omitted ? 'issues' : 'captured', ...result, screenshots,
+      message: 'Screenshots captured for visual inspection. This is not proof of correct layout or automation behavior.' + policyNote(result) });
   } catch (_) {
     if (activePage && !activePage.isClosed()) {
       try {
@@ -592,8 +609,9 @@ async function inspect(input) {
       } catch (_) { /* The page may already have crashed. */ }
     }
     flushObjectErrors();
-    return boundedResult({ status: 'unavailable', stage, ...evidence(), screenshots,
-      message: `Dashboard verification could not finish during ${stage}.` + policyNote() });
+    const result = evidence();
+    return boundedResult({ status: 'unavailable', stage, ...result, screenshots,
+      message: `Dashboard verification could not finish during ${stage}.` + policyNote(result) });
   } finally {
     closeUpstreams();
     await browser?.close();

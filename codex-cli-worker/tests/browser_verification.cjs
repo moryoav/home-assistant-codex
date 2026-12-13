@@ -219,6 +219,12 @@ async function main() {
             }, 50);` : ''}
             ${noisy === 'objects' ? `
             for (let i = 0; i < 41; i++) Promise.reject({code: 'fixture_variant_' + i});` : ''}
+            ${noisy === 'cross-viewport' ? `
+            function rejectFixture(code) { Promise.reject({code}); }
+            if (innerWidth < 1000) {
+              for (let i = 0; i < 40; i++) rejectFixture('fixture_mobile_' + i);
+            }
+            rejectFixture('fixture_both_viewports');` : ''}
             ${bad ? `send({type:'call_service',domain:'light',service:'turn_on'});
             // A reused ID is refused, as Core would, and the connection keeps working.
             ws.send(JSON.stringify({id:1,type:'get_states'}));
@@ -511,6 +517,11 @@ async function main() {
       Array.from({length: 40}, (_, i) => `Dashboard script error (fixture_variant_${i})`));
     assert(variants.findings.every(item => item.count === 2));
     assert.equal(variants.findings_omitted, 2);
+    noisy = 'cross-viewport';
+    const bothViewports = await inspect(input);
+    assert.equal(bothViewports.findings[0].message, 'Dashboard script error (fixture_both_viewports)');
+    assert.equal(bothViewports.findings[0].count, 2);
+    assert.deepEqual(bothViewports.findings[0].viewports, ['desktop', 'mobile']);
     noisy = null;
     fillConditions = true;
     const beforeConditions = upstream.filter(type => type === 'subscribe_condition').length;

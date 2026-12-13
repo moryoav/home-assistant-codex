@@ -214,14 +214,16 @@ async function inspect(input) {
   let stage = 'launch';
   let browser, activePage, activeViewport;
   const objectErrors = new Map();
-  let distinctObjectPreviews = 0;
+  let newObjectPreviews = 0;
+  /** Use the same identity for reported findings and their deferred previews. */
+  const findingKey = (kind, message, details) => JSON.stringify([kind, message, details]);
   /**
    * Record a bounded message, its occurrences, and the viewports where it appeared.
    * Deferred object errors have their own capture limit and can precede later findings.
    */
   const add = (list, value, kind = list === errors ? 'dashboard' : 'policy', details = {}, count = 1, deferredOrder) => {
     const message = String(value).slice(0, MAX_FINDING_MESSAGE_LENGTH);
-    const key = JSON.stringify([kind, message, details]);
+    const key = findingKey(kind, message, details);
     const order = deferredOrder ?? nextFindingOrder++;
     let record = findings.get(key);
     if (!record) {
@@ -269,12 +271,13 @@ async function inspect(input) {
     }
     group.previewCount++;
     const normalized = {message: scriptErrorMessage(details.message || 'Object'), locations: details.locations};
-    const signature = JSON.stringify(normalized);
+    const signature = findingKey('dashboard', normalized.message, {script_locations: normalized.locations});
     const preview = group.previews.get(signature);
+    const alreadyReported = findings.has(signature);
     if (preview) preview.count++;
-    else if (distinctObjectPreviews < MAX_FINDINGS) {
+    else if (alreadyReported || newObjectPreviews < MAX_FINDINGS) {
       group.previews.set(signature, {...normalized, count: 1, order});
-      distinctObjectPreviews++;
+      if (!alreadyReported) newObjectPreviews++;
     } else group.firstDiscardedOrder ??= order;
   };
 
@@ -299,7 +302,7 @@ async function inspect(input) {
       if (remaining) addScriptError(unspecifiedObjectError, scriptLocations(group.location), remaining, fallbackOrder);
     }
     objectErrors.clear();
-    distinctObjectPreviews = 0;
+    newObjectPreviews = 0;
   };
   /** Keep the earliest findings even when object details were collected later. */
   const evidence = () => {

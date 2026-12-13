@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.88
+
+- Improved dashboard verification for script errors reported as `Object`. The report shows the available error message, code, and source locations. It strips sensitive URL details and redacts recognized credentials.
+
+Update the worker app to **0.1.88** for these diagnostics.
+
 ## 0.1.87
 
 - Added optional Native Remote Control in **Settings** with controls to start the host, pair a device, and stop it.

@@ -3,6 +3,8 @@ const { chromium } = require('playwright-core');
 const { ResourcePolicy, createExternalFetcher } = require('./browser_resources.cjs');
 const { BrowserPermissions, CommandTracker, LIMITS, raster, boundedResult } = require('./browser_permissions.cjs');
 
+const MAX_FINDINGS = 40;
+
 const READ_MESSAGES = new Set([
   'get_config', 'get_states', 'get_services', 'auth/current_user', 'supported_features',
   'subscribe_entities', 'unsubscribe_events', 'ping',
@@ -131,6 +133,30 @@ function scriptLocations(location, stack = '') {
   return locations;
 }
 
+/** Collect Chromium's own preview of an uncaught object without evaluating it in the page. */
+async function watchObjectExceptions(context, page, exceptions) {
+  try {
+    const session = await context.newCDPSession(page);
+    session.on('Runtime.exceptionThrown', ({exceptionDetails: {exception, stackTrace}}) => {
+      if (exception?.description !== 'Object' || exceptions.length >= MAX_FINDINGS) return;
+      const frames = stackTrace?.callFrames.slice(0, 4) ?? [];
+      if (!frames.length) return;
+      const properties = exception.preview?.properties ?? [];
+      const field = name => properties.find(prop => prop.name === name &&
+        (prop.type === 'string' || (name === 'code' && prop.type === 'number')))?.value?.trim();
+      const message = field('message');
+      const code = field('code');
+      exceptions.push({
+        frame: frames[0],
+        message: code ? `${message || 'Dashboard script error'} (${code})` : message,
+        locations: frames.map(({url, lineNumber, columnNumber}) =>
+          scriptLocation(url, lineNumber + 1, columnNumber + 1)).filter(Boolean),
+      });
+    });
+    await session.send('Runtime.enable');
+  } catch (_) { /* Playwright still reports errors if this optional session cannot open. */ }
+}
+
 /**
  * Load a Home Assistant dashboard in headless Chromium at a desktop and a
  * mobile size and save a screenshot of each. Requests and WebSocket messages
@@ -169,6 +195,8 @@ async function inspect(input) {
   const resourceLabel = url => `${url.origin === origin ? '' : url.host}${url.pathname}`;
   let stage = 'launch';
   let browser, activePage, activeViewport;
+  const objectErrors = [];
+  let objectExceptions = [];
   /**
    * Record a finding, counting repeats and the viewports it was seen in, and
    * add its message to the errors or blocked list when one is given. Messages
@@ -180,7 +208,7 @@ async function inspect(input) {
     const key = JSON.stringify([kind, message, details]);
     let finding = findings.get(key);
     if (!finding) {
-      if (findings.size >= 40) { omitted++; return; }
+      if (findings.size >= MAX_FINDINGS) { omitted++; return; }
       finding = {kind, message, count: 0, viewports: [], ...details}; findings.set(key, finding);
       if (list && !list.includes(message)) list.push(message);
     }
@@ -201,6 +229,17 @@ async function inspect(input) {
     const safe = text.replace(/https?:\/\/\S+/gi, url => scriptPath(url) || '[URL]');
     const message = safe.length <= 3 || safe === 'Object' ? `Unspecified dashboard script error (${safe})` : safe;
     add(errors, message, 'dashboard', { script_locations: locations });
+  };
+
+  /** Match each deferred Playwright report with at most one Chromium preview from this viewport. */
+  const reportObjectErrors = () => {
+    for (const location of objectErrors.splice(0)) {
+      const index = objectExceptions.findIndex(({frame}) => frame.url === location.url &&
+        frame.lineNumber === location.line && frame.columnNumber === location.column);
+      const match = index === -1 ? undefined : objectExceptions.splice(index, 1)[0];
+      addScriptError(match?.message || 'Object', match?.locations ?? scriptLocations(location));
+    }
+    objectExceptions = [];
   };
   /** Return the errors, blocked items, and findings gathered so far. */
   const evidence = () => ({errors, blocked, findings: [...findings.values()], findings_omitted: omitted, ...permissions.evidence()});
@@ -223,7 +262,10 @@ async function inspect(input) {
     context.on('weberror', event => {
       if (event.page() !== activePage) return;
       const error = event.error();
-      addScriptError(error.message, scriptLocations(event.location(), error.stack));
+      const location = event.location();
+      if (error.message === 'Object' && !error.stack && objectErrors.length < MAX_FINDINGS)
+        objectErrors.push(location);
+      else addScriptError(error.message, scriptLocations(location, error.stack));
     });
     // Intercepted documents need explicit local access on recent Chromium.
     // Authenticated HTTP and WebSocket traffic remains restricted to Core.
@@ -425,6 +467,7 @@ async function inspect(input) {
       activePage = page;
       activeViewport = {name, width, height};
       await page.setViewportSize({ width, height });
+      await watchObjectExceptions(context, page, objectExceptions);
       page.on('console', msg => {
         if (msg.type() !== 'error') return;
         const text = msg.text();
@@ -482,6 +525,8 @@ async function inspect(input) {
       await page.screenshot({ path: file, fullPage: false, timeout: 10000 });
       screenshots.push({ name, file, width, height, ...layout });
       await page.close();
+      activePage = undefined;
+      reportObjectErrors();
       closeUpstreams();
     }
     await context.close();
@@ -495,6 +540,7 @@ async function inspect(input) {
         screenshots.push({...activeViewport, file});
       } catch (_) { /* The page may already have crashed. */ }
     }
+    reportObjectErrors();
     return boundedResult({ status: 'unavailable', stage, ...evidence(), screenshots,
       message: `Dashboard verification could not finish during ${stage}.` + policyNote() });
   } finally {

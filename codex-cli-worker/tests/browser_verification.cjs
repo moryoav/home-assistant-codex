@@ -118,6 +118,8 @@ async function main() {
         "reject({message: 'x'.repeat(80) + 'https://fixture-user:fixture-password@example.invalid/a', code: 'abbreviated_preview'});",
         "reject({message: 'Fixture media rtsp://fixture-user:fixture-password@example.invalid/a'});",
         "reject({message: 'Fixture relative //fixture-user:fixture-password@example.invalid/a'});",
+        "reject({message: 'Fixture attached -https://fixture-user:fixture-password@example.invalid/live'});",
+        "reject({message: 'Fixture attached -rtsp://fixture-user:fixture-password@example.invalid/live'});",
         "for (let i = 0; i < 45; i++) reject({code: 'repeat_failure'});",
         "for (let i = 0; i < 45; i++) reject({message: 'Fixture query variants https://fixture.invalid/media/frame?token=fixture-query-' + i});",
         "for (let i = 0; i < 45; i++) reject({message: 'Fixture api_key=fixture-flat-api-key token=fixture-flat-token-' + i});",
@@ -501,6 +503,8 @@ async function main() {
     assert.equal(second.findings.find(item => item.message === 'Dashboard script error (abbreviated_preview)')?.count, 2);
     assert.equal(second.findings.find(item => item.message === 'Fixture media [URL]')?.count, 2);
     assert.equal(second.findings.find(item => item.message === 'Fixture relative /a')?.count, 2);
+    assert.equal(second.findings.find(item => item.message === 'Fixture attached -/live')?.count, 2);
+    assert.equal(second.findings.find(item => item.message === 'Fixture attached -[URL]')?.count, 2);
     assert.equal(second.findings.find(item => item.message === 'Unspecified dashboard script error (Object)' &&
       item.script_locations?.[0]?.line === 6)?.count, 2);
     assert.equal(second.findings.find(item => item.message === 'Dashboard script error (repeat_failure)')?.count, 90);

@@ -114,6 +114,9 @@ async function main() {
         "reject({message: 'Fixture rejection http://fixture-user:fixture-password@host/media/frame?t=fixture-signature#f', code: 'render_failed', extra: 'fixture-private-field'});",
         "reject({code: 'code_only'});",
         "reject({get message() { console.error('fixture-getter-ran'); return 'fixture-private-field'; }});",
+        "reject({message: 'x'.repeat(80) + 'https://fixture-user:fixture-password@example.invalid/a', code: 'abbreviated_preview'});",
+        "reject({message: 'Fixture media rtsp://fixture-user:fixture-password@example.invalid/a'});",
+        "reject({message: 'Fixture relative //fixture-user:fixture-password@example.invalid/a'});",
         "for (let i = 0; i < 45; i++) reject({code: 'repeat_failure'});",
         "for (let i = 0; i < 45; i++) reject({message: 'Fixture query variants https://fixture.invalid/media/frame?token=fixture-query-' + i});",
         "reject({message: 'Fixture rejection after repeats'});",
@@ -457,6 +460,9 @@ async function main() {
       ['/local/verification-errors.js', 6], ['/local/verification-errors.js', 7],
     ]);
     assert.equal(second.findings.find(item => item.message === 'Dashboard script error (code_only)')?.count, 2);
+    assert.equal(second.findings.find(item => item.message === 'Dashboard script error (abbreviated_preview)')?.count, 2);
+    assert.equal(second.findings.find(item => item.message === 'Fixture media [URL]')?.count, 2);
+    assert.equal(second.findings.find(item => item.message === 'Fixture relative /a')?.count, 2);
     assert.equal(second.findings.find(item => item.message === 'Unspecified dashboard script error (Object)' &&
       item.script_locations?.[0]?.line === 6)?.count, 2);
     assert.equal(second.findings.find(item => item.message === 'Dashboard script error (repeat_failure)')?.count, 90);

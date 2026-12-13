@@ -112,7 +112,8 @@ function scriptPath(value) {
 
 /** Normalize script error text before grouping or reporting it. */
 function scriptErrorMessage(text) {
-  const safe = text.replace(/https?:\/\/\S+/gi, url => scriptPath(url) || '[URL]');
+  const safe = text.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+|(?<![\w/])\/\/\S+/gi, url =>
+    scriptPath(url.startsWith('//') ? `https:${url}` : url) || '[URL]');
   const message = safe.length <= 3 || safe === 'Object' ? `Unspecified dashboard script error (${safe})` : safe;
   return message.slice(0, MAX_FINDING_MESSAGE_LENGTH);
 }
@@ -150,8 +151,12 @@ async function watchObjectExceptions(context, page, onException) {
       const frames = stackTrace?.callFrames.slice(0, 4) ?? [];
       if (!frames.length) return;
       const properties = exception.preview?.properties ?? [];
-      const field = name => properties.find(prop => prop.name === name &&
-        (prop.type === 'string' || (name === 'code' && prop.type === 'number')))?.value?.trim();
+      /** Read a complete scalar field since a preview can abbreviate a credential-bearing URL. */
+      const field = name => {
+        const value = properties.find(prop => prop.name === name &&
+          (prop.type === 'string' || (name === 'code' && prop.type === 'number')))?.value;
+        return typeof value === 'string' && !value.includes('\u2026') ? value.trim() : undefined;
+      };
       const message = field('message');
       const code = field('code');
       const {url, lineNumber, columnNumber} = frames[0];

@@ -4,6 +4,7 @@ const { ResourcePolicy, createExternalFetcher } = require('./browser_resources.c
 const { BrowserPermissions, CommandTracker, LIMITS, raster, boundedResult } = require('./browser_permissions.cjs');
 
 const MAX_FINDINGS = 40;
+const MAX_FINDING_MESSAGE_LENGTH = 300;
 
 const READ_MESSAGES = new Set([
   'get_config', 'get_states', 'get_services', 'auth/current_user', 'supported_features',
@@ -109,6 +110,13 @@ function scriptPath(value) {
   return null;
 }
 
+/** Normalize script error text before grouping or reporting it. */
+function scriptErrorMessage(text) {
+  const safe = text.replace(/https?:\/\/\S+/gi, url => scriptPath(url) || '[URL]');
+  const message = safe.length <= 3 || safe === 'Object' ? `Unspecified dashboard script error (${safe})` : safe;
+  return message.slice(0, MAX_FINDING_MESSAGE_LENGTH);
+}
+
 /** Keep only a validated pathname and one-based coordinates for each frame. */
 function scriptLocation(url, line, column) {
   const pathname = scriptPath(url);
@@ -204,7 +212,7 @@ async function inspect(input) {
    * counted as omitted.
    */
   const add = (list, value, kind = list === errors ? 'dashboard' : 'policy', details = {}, count = 1) => {
-    const message = String(value).slice(0, 300);
+    const message = String(value).slice(0, MAX_FINDING_MESSAGE_LENGTH);
     const key = JSON.stringify([kind, message, details]);
     let finding = findings.get(key);
     if (!finding) {
@@ -224,12 +232,11 @@ async function inspect(input) {
       : kind === 'diagnostic' ? {} : { permission_id: decision.id };
     add(kind === 'diagnostic' ? null : blocked, message, kind, details);
   };
-  /** Store sanitized error text and frame locations instead of a raw stack. */
-  const addScriptError = (text, locations, count = 1) => {
-    const safe = text.replace(/https?:\/\/\S+/gi, url => scriptPath(url) || '[URL]');
-    const message = safe.length <= 3 || safe === 'Object' ? `Unspecified dashboard script error (${safe})` : safe;
+  /** Record a sanitized error message with its source locations. */
+  const addScriptError = (message, locations, count = 1) => {
     add(errors, message, 'dashboard', { script_locations: locations }, count);
   };
+  const unspecifiedObjectError = scriptErrorMessage('Object');
 
   /** Count both streams by source and retain only distinct preview details. */
   const recordObjectError = (location, details) => {
@@ -237,7 +244,7 @@ async function inspect(input) {
     let group = objectErrors.get(key);
     if (!group) {
       if (objectErrors.size >= MAX_FINDINGS) {
-        if (!details) addScriptError('Object', scriptLocations(location));
+        if (!details) addScriptError(unspecifiedObjectError, scriptLocations(location));
         return;
       }
       group = {location, reports: 0, previewCount: 0, previews: new Map()};
@@ -248,11 +255,12 @@ async function inspect(input) {
       return;
     }
     group.previewCount++;
-    const signature = JSON.stringify(details);
+    const normalized = {message: scriptErrorMessage(details.message || 'Object'), locations: details.locations};
+    const signature = JSON.stringify(normalized);
     const preview = group.previews.get(signature);
     if (preview) preview.count++;
     else if (distinctObjectPreviews < MAX_FINDINGS) {
-      group.previews.set(signature, {...details, count: 1});
+      group.previews.set(signature, {...normalized, count: 1});
       distinctObjectPreviews++;
     }
   };
@@ -265,11 +273,11 @@ async function inspect(input) {
       // with the page but are absent from the page's DevTools session.
       if (group.reports === group.previewCount) {
         for (const preview of group.previews.values()) {
-          addScriptError(preview.message || 'Object', preview.locations, preview.count);
+          addScriptError(preview.message, preview.locations, preview.count);
           remaining -= preview.count;
         }
       }
-      if (remaining) addScriptError('Object', scriptLocations(group.location), remaining);
+      if (remaining) addScriptError(unspecifiedObjectError, scriptLocations(group.location), remaining);
     }
     objectErrors.clear();
     distinctObjectPreviews = 0;
@@ -297,7 +305,7 @@ async function inspect(input) {
       const error = event.error();
       const location = event.location();
       if (error.message === 'Object' && !error.stack) recordObjectError(location);
-      else addScriptError(error.message, scriptLocations(location, error.stack));
+      else addScriptError(scriptErrorMessage(error.message), scriptLocations(location, error.stack));
     });
     // Intercepted documents need explicit local access on recent Chromium.
     // Authenticated HTTP and WebSocket traffic remains restricted to Core.
@@ -509,7 +517,7 @@ async function inspect(input) {
         if (text.startsWith('Failed to load resource:')) return;
         if (/Blocked by dashboard verification/.test(text) && /system log|notification/i.test(text))
           add(null, 'Dashboard diagnostic logging or notification was blocked', 'diagnostic');
-        else addScriptError(text, scriptLocations(msg.location()));
+        else addScriptError(scriptErrorMessage(text), scriptLocations(msg.location()));
       });
       page.on('requestfailed', req => {
         if (!blockedURLs.has(req.url()))

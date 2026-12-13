@@ -84,6 +84,7 @@ async function main() {
   const redirectTarget = http.createServer((_request, response) => { redirectedRequests++; response.end('external'); });
   await new Promise(resolve => redirectTarget.listen(0, '127.0.0.1', resolve));
   let bad = false, reject = false, external = false, permissionRequests = false, malformedMap = false, busyReads = true, deniedRead = false, fillConditions = false;
+  let noisy = null;
   const server = http.createServer((request, response) => {
     requests.push(request.url);
     if (request.url.startsWith('/api/map_tiles/raster/')) {
@@ -110,8 +111,43 @@ async function main() {
         "function parent() { leaf(); }",
         "setTimeout(parent);",
         `eval(${JSON.stringify(source)});`,
-        "Promise.reject({ code: 'fixture' });",
+        "function reject(value) { Promise.reject(value); }",
+        "reject({message: 'Fixture rejection http://fixture-user:fixture-password@host/media/frame?t=fixture-signature#f', code: 'render_failed', extra: 'fixture-private-field'});",
+        "reject({code: 'code_only'});",
+        "reject({get message() { console.error('fixture-getter-ran'); return 'fixture-private-field'; }});",
+        "reject({message: 'x'.repeat(80) + 'https://fixture-user:fixture-password@example.invalid/a', code: 'abbreviated_preview'});",
+        "reject({message: 'Fixture media rtsp://fixture-user:fixture-password@example.invalid/a'});",
+        "reject({message: 'Fixture relative //fixture-user:fixture-password@example.invalid/a'});",
+        "reject({message: 'Fixture attached -https://fixture-user:fixture-password@example.invalid/live'});",
+        "reject({message: 'Fixture attached -rtsp://fixture-user:fixture-password@example.invalid/live'});",
+        "for (let i = 0; i < 45; i++) reject({code: 'repeat_failure'});",
+        "for (let i = 0; i < 45; i++) reject({message: 'Fixture query variants https://fixture.invalid/media/frame?token=fixture-query-' + i});",
+        "for (let i = 0; i < 45; i++) reject({message: 'Fixture api_key=fixture-flat-api-key token=fixture-flat-token-' + i});",
+        "reject({message: 'Fixture authorization: Bearer fixture-flat-bearer'});",
+        "reject({message: 'Fixture rejection after repeats'});",
+        "const shared = document.createElement('script'); shared.src = '/local/shared-object-error.js'; document.body.append(shared);",
       ].join('\n'));
+      return;
+    }
+    if (request.url === '/local/shared-object-error.js') {
+      response.setHeader('Content-Type', 'text/javascript');
+      response.end(`
+        function rejectShared(value) { Promise.reject(value); }
+        if (typeof document === 'undefined') {
+          rejectShared({message: 'Fixture worker rejection'});
+          setTimeout(() => postMessage('rejected'));
+        } else {
+          const worker = new Worker('/local/shared-object-error.js');
+          worker.onmessage = () => rejectShared({message: 'Fixture page rejection'});
+        }
+      `);
+      return;
+    }
+    if (request.url.startsWith('/local/repeated-source.js?')) {
+      response.setHeader('Content-Type', 'text/javascript');
+      const code = new URL(request.url, 'http://fixture').searchParams.has('mobile_only')
+        ? 'fixture_mobile_query_source' : 'fixture_repeated_query_source';
+      response.end(`Promise.reject({code: ${JSON.stringify(code)}});`);
       return;
     }
     if (['/browser_mod.js', '/custom_icons/main.js', '/integration-a/frontend.js?v=123'].includes(request.url)) {
@@ -186,6 +222,40 @@ async function main() {
             ${busyReads ? `for (let index = 0; index < 650; index++) ids.lastPing = send({type:'ping'});` : ''}
             await fetch('/api/states/light.kitchen', {headers:{Authorization:'Bearer '+token.access_token}});
             await fetch('/api/calendars/calendar.fixture?start=2026-01-01&end=2026-01-02', {headers:{Authorization:'Bearer '+token.access_token}});
+            ${noisy === 'console' ? `Promise.reject({message: 'Fixture first object error'});
+            setTimeout(() => {
+              for (let i = 0; i < 40; i++) console.error('Fixture later error ' + i);
+            }, 50);` : ''}
+            ${noisy === 'objects' ? `
+            for (let i = 0; i < 41; i++) Promise.reject({code: 'fixture_variant_' + i});` : ''}
+            ${noisy === 'cross-viewport' ? `
+            function rejectFixture(code) { Promise.reject({code}); }
+            if (innerWidth < 1000) {
+              for (let i = 0; i < 40; i++) rejectFixture('fixture_mobile_' + i);
+            }
+            rejectFixture('fixture_both_viewports');` : ''}
+            ${['separate-sources', 'query-sources', 'query-then-exact', 'query-preview-budget'].includes(noisy) ? `
+            if (innerWidth < 1000 && ${noisy !== 'query-preview-budget'}) {
+              ${Array.from({length: 40}, (_, i) => `Promise.reject({code: 'fixture_source_${i}'});`).join('\n')}
+            }
+            ${noisy === 'separate-sources' ? "Promise.reject({code: 'fixture_repeated_source'});" : `
+            setTimeout(() => {
+              function loadSource(query, onload) {
+                const script = document.createElement('script');
+                script.src = '/local/repeated-source.js?' + query;
+                if (onload) script.onload = onload;
+                document.body.append(script);
+              }
+              if (${noisy === 'query-preview-budget'}) {
+                loadSource('version=1', () => loadSource('version=2', () => setTimeout(() => {
+                  for (let i = 0; i < 39; i++) Promise.reject({code: 'fixture_pending_preview_' + i});
+                })));
+              } else if (${noisy === 'query-then-exact'} && innerWidth < 1000) {
+                loadSource('mobile_only=1', () => setTimeout(() => loadSource('width=1440')));
+              } else if (${noisy === 'query-sources'} && innerWidth < 1000) {
+                loadSource('width=' + innerWidth, () => setTimeout(() => loadSource('version=3')));
+              } else loadSource('width=' + innerWidth);
+            }, 50);`}` : ''}
             ${bad ? `send({type:'call_service',domain:'light',service:'turn_on'});
             // A reused ID is refused, as Core would, and the connection keeps working.
             ws.send(JSON.stringify({id:1,type:'get_states'}));
@@ -429,7 +499,32 @@ async function main() {
     const stack = second.findings.find(item => item.message === 'Fixture stack /media/video')?.script_locations;
     assert(stack?.some(item => item.pathname === '/local/verification-errors.js' && item.line === 2), JSON.stringify(stack));
     assert(stack.some(item => item.pathname === '/local/verification-errors.js' && item.line === 3), JSON.stringify(stack));
-    assert.doesNotMatch(JSON.stringify(second), /fixture-user|fixture-password|fixture-signature|fixture-fragment/);
+    const rejection = second.findings.find(item => item.message === 'Fixture rejection /media/frame (render_failed)');
+    assert.equal(rejection?.count, 2, JSON.stringify(second.findings));
+    assert.deepEqual(rejection.viewports, ['desktop', 'mobile']);
+    assert.deepEqual(rejection.script_locations.map(({pathname, line}) => [pathname, line]), [
+      ['/local/verification-errors.js', 6], ['/local/verification-errors.js', 7],
+    ]);
+    assert.equal(second.findings.find(item => item.message === 'Dashboard script error (code_only)')?.count, 2);
+    assert.equal(second.findings.find(item => item.message === 'Dashboard script error (abbreviated_preview)')?.count, 2);
+    assert.equal(second.findings.find(item => item.message === 'Fixture media [URL]')?.count, 2);
+    assert.equal(second.findings.find(item => item.message === 'Fixture relative /a')?.count, 2);
+    assert.equal(second.findings.find(item => item.message === 'Fixture attached -/live')?.count, 2);
+    assert.equal(second.findings.find(item => item.message === 'Fixture attached -[URL]')?.count, 2);
+    assert.equal(second.findings.find(item => item.message === 'Unspecified dashboard script error (Object)' &&
+      item.script_locations?.[0]?.line === 6)?.count, 2);
+    assert.equal(second.findings.find(item => item.message === 'Dashboard script error (repeat_failure)')?.count, 90);
+    assert.equal(second.findings.find(item => item.message === 'Fixture query variants /media/frame')?.count, 90);
+    const tokenVariants = second.findings.find(item => item.message === 'Fixture api_key=[redacted] token=[redacted]');
+    assert.equal(tokenVariants?.count, 90);
+    assert.deepEqual(tokenVariants.viewports, ['desktop', 'mobile']);
+    assert.equal(second.findings.find(item => item.message === 'Fixture authorization: Bearer [redacted]')?.count, 2);
+    assert.equal(second.findings.find(item => item.message === 'Fixture rejection after repeats')?.count, 2);
+    const sharedErrors = second.findings.filter(item => item.script_locations?.[0]?.pathname === '/local/shared-object-error.js');
+    assert.equal(sharedErrors.length, 1, JSON.stringify(sharedErrors));
+    assert.equal(sharedErrors[0].message, 'Unspecified dashboard script error (Object)');
+    assert.equal(sharedErrors[0].count, 4);
+    assert.doesNotMatch(JSON.stringify(second), /fixture-user|fixture-password|fixture-signature|fixture-fragment|fixture-query-|fixture-flat-|fixture-private-field|fixture-getter-ran/);
     assert(second.findings.some(item => item.message.startsWith('Redirect /local/redirect.js') && item.permission_status === 'unavailable'));
     assert.equal(redirectedRequests, 0);
     assert(!upstream.slice(beforeBad).includes('call_service'));
@@ -442,6 +537,45 @@ async function main() {
     const reviewTypes = second.permission_candidates.filter(item => item.kind === 'websocket').map(item => JSON.parse(item.request).type);
     assert.deepEqual(reviewTypes.sort(), ['call_service', 'knob_swipe_navigation/navigation_result', 'recorder/clear_statistics', 'subscribe_events']);
     bad = false;
+    noisy = 'console';
+    const noisyResult = await inspect(input);
+    assert.equal(noisyResult.findings.length, 40);
+    assert.equal(noisyResult.findings[0].message, 'Fixture first object error');
+    assert.equal(noisyResult.findings[0].count, 2);
+    assert.deepEqual(noisyResult.findings[0].viewports, ['desktop', 'mobile']);
+    assert.equal(noisyResult.findings_omitted, 2);
+    noisy = 'objects';
+    const variants = await inspect(input);
+    assert.deepEqual(variants.findings.map(item => item.message),
+      Array.from({length: 40}, (_, i) => `Dashboard script error (fixture_variant_${i})`));
+    assert(variants.findings.every(item => item.count === 2));
+    assert.equal(variants.findings_omitted, 2);
+    noisy = 'cross-viewport';
+    const bothViewports = await inspect(input);
+    assert.equal(bothViewports.findings[0].message, 'Dashboard script error (fixture_both_viewports)');
+    assert.equal(bothViewports.findings[0].count, 2);
+    assert.deepEqual(bothViewports.findings[0].viewports, ['desktop', 'mobile']);
+    noisy = 'separate-sources';
+    const repeatedSource = await inspect(input);
+    assert.equal(repeatedSource.findings[0].message, 'Dashboard script error (fixture_repeated_source)');
+    assert.equal(repeatedSource.findings[0].count, 2);
+    assert.deepEqual(repeatedSource.findings[0].viewports, ['desktop', 'mobile']);
+    noisy = 'query-sources';
+    const repeatedQuery = await inspect(input);
+    assert.equal(repeatedQuery.findings[0].message, 'Dashboard script error (fixture_repeated_query_source)');
+    assert.equal(repeatedQuery.findings[0].count, 3);
+    assert.deepEqual(repeatedQuery.findings[0].viewports, ['desktop', 'mobile']);
+    noisy = 'query-then-exact';
+    const repeatedExact = await inspect(input);
+    assert.equal(repeatedExact.findings[0].message, 'Dashboard script error (fixture_repeated_query_source)');
+    assert.equal(repeatedExact.findings[0].count, 2);
+    assert.deepEqual(repeatedExact.findings[0].viewports, ['desktop', 'mobile']);
+    noisy = 'query-preview-budget';
+    const previewBudget = await inspect(input);
+    assert.equal(previewBudget.findings.find(item => item.message === 'Dashboard script error (fixture_repeated_query_source)')?.count, 4);
+    assert.equal(previewBudget.findings.find(item => item.message === 'Dashboard script error (fixture_pending_preview_38)')?.count, 2);
+    assert.equal(previewBudget.findings_omitted, 0);
+    noisy = null;
     fillConditions = true;
     const beforeConditions = upstream.filter(type => type === 'subscribe_condition').length;
     const limited = await inspect(input);

@@ -3,6 +3,9 @@ const { chromium } = require('playwright-core');
 const { ResourcePolicy, createExternalFetcher } = require('./browser_resources.cjs');
 const { BrowserPermissions, CommandTracker, LIMITS, raster, boundedResult } = require('./browser_permissions.cjs');
 
+const MAX_FINDINGS = 40;
+const MAX_FINDING_MESSAGE_LENGTH = 300;
+
 const READ_MESSAGES = new Set([
   'get_config', 'get_states', 'get_services', 'auth/current_user', 'supported_features',
   'subscribe_entities', 'unsubscribe_events', 'ping',
@@ -107,6 +110,19 @@ function scriptPath(value) {
   return null;
 }
 
+/** Normalize script error text before grouping or reporting it. */
+function scriptErrorMessage(text) {
+  // Apply the worker's labeled credential redactions before this text becomes a grouping key.
+  const safe = text
+    // Scan each scheme-character run once. Keep punctuation that precedes the scheme.
+    .replace(/(?<![a-z0-9+.-])([0-9+.-]*)([a-z][a-z0-9+.-]*:\/\/\S+)|(?<![\w/])\/\/\S+/gi,
+      (url, prefix, absolute) => `${prefix ?? ''}${scriptPath(absolute ?? `https:${url}`) || '[URL]'}`)
+    .replace(/(authorization:\s*bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[redacted]')
+    .replace(/((?:api[_-]?key|token)['"\s:=]+)[A-Za-z0-9._~+/=-]{16,}/gi, '$1[redacted]');
+  const message = safe.length <= 3 || safe === 'Object' ? `Unspecified dashboard script error (${safe})` : safe;
+  return message.slice(0, MAX_FINDING_MESSAGE_LENGTH);
+}
+
 /** Keep only a validated pathname and one-based coordinates for each frame. */
 function scriptLocation(url, line, column) {
   const pathname = scriptPath(url);
@@ -131,6 +147,34 @@ function scriptLocations(location, stack = '') {
   return locations;
 }
 
+/** Collect Chromium's own preview of an uncaught object without evaluating it in the page. */
+async function watchObjectExceptions(context, page, onException) {
+  try {
+    const session = await context.newCDPSession(page);
+    session.on('Runtime.exceptionThrown', ({exceptionDetails: {exception, stackTrace}}) => {
+      if (exception?.description !== 'Object') return;
+      const frames = stackTrace?.callFrames.slice(0, 4) ?? [];
+      if (!frames.length) return;
+      const properties = exception.preview?.properties ?? [];
+      /** Read a complete scalar field since a preview can abbreviate a credential-bearing URL. */
+      const field = name => {
+        const value = properties.find(prop => prop.name === name &&
+          (prop.type === 'string' || (name === 'code' && prop.type === 'number')))?.value;
+        return typeof value === 'string' && !value.includes('\u2026') ? value.trim() : undefined;
+      };
+      const message = field('message');
+      const code = field('code');
+      const {url, lineNumber, columnNumber} = frames[0];
+      onException({url, line: lineNumber, column: columnNumber}, {
+        message: code ? `${message || 'Dashboard script error'} (${code})` : message,
+        locations: frames.map(({url, lineNumber, columnNumber}) =>
+          scriptLocation(url, lineNumber + 1, columnNumber + 1)).filter(Boolean),
+      });
+    });
+    await session.send('Runtime.enable');
+  } catch (_) { /* Playwright still reports errors if this optional session cannot open. */ }
+}
+
 /**
  * Load a Home Assistant dashboard in headless Chromium at a desktop and a
  * mobile size and save a screenshot of each. Requests and WebSocket messages
@@ -149,8 +193,9 @@ async function inspect(input) {
   // Core's WebSocket is opened with Node's built-in client (Node.js 22 or newer).
   if (typeof WebSocket !== 'function')
     return { status: 'unavailable', stage: 'launch', message: 'Dashboard verification needs Node.js 22 or newer for its Home Assistant connection.' };
-  const errors = [], blocked = [], screenshots = [];
+  const errors = 'errors', blocked = 'blocked', screenshots = [];
   const findings = new Map();
+  let nextFindingOrder = 0;
   // Share the condition limit across sockets so opening another cannot bypass it.
   const conditionBudget = {active: 0, limit: LIMITS.condition_subscriptions};
   let omitted = 0;
@@ -169,22 +214,31 @@ async function inspect(input) {
   const resourceLabel = url => `${url.origin === origin ? '' : url.host}${url.pathname}`;
   let stage = 'launch';
   let browser, activePage, activeViewport;
+  const objectErrors = new Map();
+  let priorExactObjectSources = new Set();
+  let priorShownObjectSources = new Map();
+  let newObjectSources = 0;
+  let extraRepeatedObjectSources = 0;
+  const newObjectPreviews = new Set();
+  /** Use the same identity for reported findings and their deferred previews. */
+  const findingKey = (kind, message, details) => JSON.stringify([kind, message, details]);
   /**
-   * Record a finding, counting repeats and the viewports it was seen in, and
-   * add its message to the errors or blocked list when one is given. Messages
-   * are cut to 300 characters; past 40 different findings, new ones are only
-   * counted as omitted.
+   * Record a bounded message, its occurrences, and the viewports where it appeared.
+   * Deferred object errors have their own capture limit and can precede later findings.
    */
-  const add = (list, value, kind = list === errors ? 'dashboard' : 'policy', details = {}) => {
-    const message = String(value).slice(0, 300);
-    const key = JSON.stringify([kind, message, details]);
-    let finding = findings.get(key);
-    if (!finding) {
-      if (findings.size >= 40) { omitted++; return; }
-      finding = {kind, message, count: 0, viewports: [], ...details}; findings.set(key, finding);
-      if (list && !list.includes(message)) list.push(message);
+  const add = (list, value, kind = list === errors ? 'dashboard' : 'policy', details = {}, count = 1, deferredOrder) => {
+    const message = String(value).slice(0, MAX_FINDING_MESSAGE_LENGTH);
+    const key = findingKey(kind, message, details);
+    const order = deferredOrder ?? nextFindingOrder++;
+    let record = findings.get(key);
+    if (!record) {
+      if (deferredOrder === undefined && findings.size >= MAX_FINDINGS) { omitted += count; return; }
+      record = {list, order, finding: {kind, message, count: 0, viewports: [], ...details}};
+      findings.set(key, record);
     }
-    finding.count++;
+    record.order = Math.min(record.order, order);
+    const {finding} = record;
+    finding.count += count;
     if (activeViewport && !finding.viewports.includes(activeViewport.name)) finding.viewports.push(activeViewport.name);
   };
   /** Report the decision that kept a request from reaching Home Assistant. */
@@ -196,15 +250,95 @@ async function inspect(input) {
       : kind === 'diagnostic' ? {} : { permission_id: decision.id };
     add(kind === 'diagnostic' ? null : blocked, message, kind, details);
   };
-  /** Store sanitized error text and frame locations instead of a raw stack. */
-  const addScriptError = (text, locations) => {
-    const safe = text.replace(/https?:\/\/\S+/gi, url => scriptPath(url) || '[URL]');
-    const message = safe.length <= 3 || safe === 'Object' ? `Unspecified dashboard script error (${safe})` : safe;
-    add(errors, message, 'dashboard', { script_locations: locations });
+  /** Record a sanitized error message with its source locations. */
+  const addScriptError = (message, locations, count = 1, order) => {
+    add(errors, message, 'dashboard', { script_locations: locations }, count, order);
   };
-  /** Return the errors, blocked items, and findings gathered so far. */
-  const evidence = () => ({errors, blocked, findings: [...findings.values()], findings_omitted: omitted, ...permissions.evidence()});
-  const policyNote = () => blocked.length
+  const unspecifiedObjectError = scriptErrorMessage('Object');
+
+  /** Count both streams by source and retain only distinct preview details. */
+  const recordObjectError = (location, details) => {
+    const key = JSON.stringify([location.url, location.line, location.column]);
+    let group = objectErrors.get(key);
+    if (!group) {
+      const [shownSource] = scriptLocations(location);
+      const sourceKey = shownSource ? JSON.stringify(shownSource) : key;
+      // Reserve the exact URL and the first alternate URL for each previous source.
+      // Further variants can share a bounded overflow pool after new sources fill up.
+      if (!priorExactObjectSources.has(key)) {
+        if (priorShownObjectSources.get(sourceKey)) priorShownObjectSources.set(sourceKey, false);
+        else if (newObjectSources < MAX_FINDINGS) newObjectSources++;
+        else if (extraRepeatedObjectSources < MAX_FINDINGS && priorShownObjectSources.has(sourceKey)) extraRepeatedObjectSources++;
+        else {
+          if (!details) addScriptError(unspecifiedObjectError, scriptLocations(location));
+          return;
+        }
+      }
+      group = {location, sourceKey, reports: 0, previewCount: 0, previews: new Map()};
+      objectErrors.set(key, group);
+    }
+    const order = nextFindingOrder++;
+    if (!details) {
+      group.firstOrder ??= order;
+      group.reports++;
+      return;
+    }
+    group.previewCount++;
+    const normalized = {message: scriptErrorMessage(details.message || 'Object'), locations: details.locations};
+    const signature = findingKey('dashboard', normalized.message, {script_locations: normalized.locations});
+    const preview = group.previews.get(signature);
+    const alreadyRetained = findings.has(signature) || newObjectPreviews.has(signature);
+    if (preview) preview.count++;
+    else if (alreadyRetained || newObjectPreviews.size < MAX_FINDINGS) {
+      group.previews.set(signature, {...normalized, count: 1, order});
+      if (!alreadyRetained) newObjectPreviews.add(signature);
+    } else group.firstDiscardedOrder ??= order;
+  };
+
+  /** Use previews only where the page session accounts for every report at that source. */
+  const flushObjectErrors = () => {
+    const exactSources = new Set(), shownSources = new Map();
+    for (const [key, group] of objectErrors) {
+      if (group.reports) {
+        exactSources.add(key);
+        shownSources.set(group.sourceKey, true);
+      }
+      let remaining = group.reports;
+      let fallbackOrder = group.firstOrder;
+      // Playwright also reports errors from workers, which can share a source
+      // with the page but are absent from the page's DevTools session.
+      if (group.reports === group.previewCount) {
+        let first = true;
+        for (const preview of group.previews.values()) {
+          const order = first ? group.firstOrder : Math.max(group.firstOrder, preview.order);
+          addScriptError(preview.message, preview.locations, preview.count, order);
+          first = false;
+          remaining -= preview.count;
+        }
+        if (group.firstDiscardedOrder !== undefined)
+          fallbackOrder = Math.max(fallbackOrder, group.firstDiscardedOrder);
+      }
+      if (remaining) addScriptError(unspecifiedObjectError, scriptLocations(group.location), remaining, fallbackOrder);
+    }
+    objectErrors.clear();
+    priorExactObjectSources = exactSources;
+    priorShownObjectSources = shownSources;
+    newObjectSources = 0;
+    extraRepeatedObjectSources = 0;
+    newObjectPreviews.clear();
+  };
+  /** Keep the earliest findings even when object details were collected later. */
+  const evidence = () => {
+    const ordered = [...findings.values()].sort((left, right) => left.order - right.order);
+    const kept = ordered.slice(0, MAX_FINDINGS);
+    const messages = list => [...new Set(kept.filter(record => record.list === list).map(record => record.finding.message))];
+    return {
+      errors: messages(errors), blocked: messages(blocked), findings: kept.map(record => record.finding),
+      findings_omitted: ordered.slice(MAX_FINDINGS).reduce((total, record) => total + record.finding.count, omitted),
+      ...permissions.evidence(),
+    };
+  };
+  const policyNote = result => result.blocked.length
     ? ' Some requests could not run in the inspection browser. See the findings for details.' : '';
   try {
     browser = await chromium.launch({
@@ -223,7 +357,9 @@ async function inspect(input) {
     context.on('weberror', event => {
       if (event.page() !== activePage) return;
       const error = event.error();
-      addScriptError(error.message, scriptLocations(event.location(), error.stack));
+      const location = event.location();
+      if (error.message === 'Object' && !error.stack) recordObjectError(location);
+      else addScriptError(scriptErrorMessage(error.message), scriptLocations(location, error.stack));
     });
     // Intercepted documents need explicit local access on recent Chromium.
     // Authenticated HTTP and WebSocket traffic remains restricted to Core.
@@ -425,6 +561,9 @@ async function inspect(input) {
       activePage = page;
       activeViewport = {name, width, height};
       await page.setViewportSize({ width, height });
+      await watchObjectExceptions(context, page, (location, details) => {
+        if (page === activePage) recordObjectError(location, details);
+      });
       page.on('console', msg => {
         if (msg.type() !== 'error') return;
         const text = msg.text();
@@ -432,7 +571,7 @@ async function inspect(input) {
         if (text.startsWith('Failed to load resource:')) return;
         if (/Blocked by dashboard verification/.test(text) && /system log|notification/i.test(text))
           add(null, 'Dashboard diagnostic logging or notification was blocked', 'diagnostic');
-        else addScriptError(text, scriptLocations(msg.location()));
+        else addScriptError(scriptErrorMessage(text), scriptLocations(msg.location()));
       });
       page.on('requestfailed', req => {
         if (!blockedURLs.has(req.url()))
@@ -482,11 +621,14 @@ async function inspect(input) {
       await page.screenshot({ path: file, fullPage: false, timeout: 10000 });
       screenshots.push({ name, file, width, height, ...layout });
       await page.close();
+      activePage = undefined;
+      flushObjectErrors();
       closeUpstreams();
     }
     await context.close();
-    return boundedResult({ status: errors.length || blocked.length || omitted ? 'issues' : 'captured', ...evidence(), screenshots,
-      message: 'Screenshots captured for visual inspection. This is not proof of correct layout or automation behavior.' + policyNote() });
+    const result = evidence();
+    return boundedResult({ status: result.errors.length || result.blocked.length || result.findings_omitted ? 'issues' : 'captured', ...result, screenshots,
+      message: 'Screenshots captured for visual inspection. This is not proof of correct layout or automation behavior.' + policyNote(result) });
   } catch (_) {
     if (activePage && !activePage.isClosed()) {
       try {
@@ -495,8 +637,10 @@ async function inspect(input) {
         screenshots.push({...activeViewport, file});
       } catch (_) { /* The page may already have crashed. */ }
     }
-    return boundedResult({ status: 'unavailable', stage, ...evidence(), screenshots,
-      message: `Dashboard verification could not finish during ${stage}.` + policyNote() });
+    flushObjectErrors();
+    const result = evidence();
+    return boundedResult({ status: 'unavailable', stage, ...result, screenshots,
+      message: `Dashboard verification could not finish during ${stage}.` + policyNote(result) });
   } finally {
     closeUpstreams();
     await browser?.close();

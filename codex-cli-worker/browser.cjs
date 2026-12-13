@@ -112,8 +112,12 @@ function scriptPath(value) {
 
 /** Normalize script error text before grouping or reporting it. */
 function scriptErrorMessage(text) {
-  const safe = text.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+|(?<![\w/])\/\/\S+/gi, url =>
-    scriptPath(url.startsWith('//') ? `https:${url}` : url) || '[URL]');
+  // Apply the worker's labeled credential redactions before this text becomes a grouping key.
+  const safe = text
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+|(?<![\w/])\/\/\S+/gi, url =>
+      scriptPath(url.startsWith('//') ? `https:${url}` : url) || '[URL]')
+    .replace(/(authorization:\s*bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[redacted]')
+    .replace(/((?:api[_-]?key|token)['"\s:=]+)[A-Za-z0-9._~+/=-]{16,}/gi, '$1[redacted]');
   const message = safe.length <= 3 || safe === 'Object' ? `Unspecified dashboard script error (${safe})` : safe;
   return message.slice(0, MAX_FINDING_MESSAGE_LENGTH);
 }

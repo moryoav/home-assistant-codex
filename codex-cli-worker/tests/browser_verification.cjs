@@ -119,6 +119,8 @@ async function main() {
         "reject({message: 'Fixture relative //fixture-user:fixture-password@example.invalid/a'});",
         "for (let i = 0; i < 45; i++) reject({code: 'repeat_failure'});",
         "for (let i = 0; i < 45; i++) reject({message: 'Fixture query variants https://fixture.invalid/media/frame?token=fixture-query-' + i});",
+        "for (let i = 0; i < 45; i++) reject({message: 'Fixture api_key=fixture-flat-api-key token=fixture-flat-token-' + i});",
+        "reject({message: 'Fixture authorization: Bearer fixture-flat-bearer'});",
         "reject({message: 'Fixture rejection after repeats'});",
         "const shared = document.createElement('script'); shared.src = '/local/shared-object-error.js'; document.body.append(shared);",
       ].join('\n'));
@@ -467,12 +469,16 @@ async function main() {
       item.script_locations?.[0]?.line === 6)?.count, 2);
     assert.equal(second.findings.find(item => item.message === 'Dashboard script error (repeat_failure)')?.count, 90);
     assert.equal(second.findings.find(item => item.message === 'Fixture query variants /media/frame')?.count, 90);
+    const tokenVariants = second.findings.find(item => item.message === 'Fixture api_key=[redacted] token=[redacted]');
+    assert.equal(tokenVariants?.count, 90);
+    assert.deepEqual(tokenVariants.viewports, ['desktop', 'mobile']);
+    assert.equal(second.findings.find(item => item.message === 'Fixture authorization: Bearer [redacted]')?.count, 2);
     assert.equal(second.findings.find(item => item.message === 'Fixture rejection after repeats')?.count, 2);
     const sharedErrors = second.findings.filter(item => item.script_locations?.[0]?.pathname === '/local/shared-object-error.js');
     assert.equal(sharedErrors.length, 1, JSON.stringify(sharedErrors));
     assert.equal(sharedErrors[0].message, 'Unspecified dashboard script error (Object)');
     assert.equal(sharedErrors[0].count, 4);
-    assert.doesNotMatch(JSON.stringify(second), /fixture-user|fixture-password|fixture-signature|fixture-fragment|fixture-query-|fixture-private-field|fixture-getter-ran/);
+    assert.doesNotMatch(JSON.stringify(second), /fixture-user|fixture-password|fixture-signature|fixture-fragment|fixture-query-|fixture-flat-|fixture-private-field|fixture-getter-ran/);
     assert(second.findings.some(item => item.message.startsWith('Redirect /local/redirect.js') && item.permission_status === 'unavailable'));
     assert.equal(redirectedRequests, 0);
     assert(!upstream.slice(beforeBad).includes('call_service'));

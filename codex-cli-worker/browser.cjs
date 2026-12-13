@@ -216,8 +216,9 @@ async function inspect(input) {
   let browser, activePage, activeViewport;
   const objectErrors = new Map();
   let priorExactObjectSources = new Set();
-  let priorShownObjectSources = new Set();
+  let priorShownObjectSources = new Map();
   let newObjectSources = 0;
+  let extraRepeatedObjectSources = 0;
   const newObjectPreviews = new Set();
   /** Use the same identity for reported findings and their deferred previews. */
   const findingKey = (kind, message, details) => JSON.stringify([kind, message, details]);
@@ -262,15 +263,19 @@ async function inspect(input) {
     if (!group) {
       const [shownSource] = scriptLocations(location);
       const sourceKey = shownSource ? JSON.stringify(shownSource) : key;
-      // A query variant can reuse a displayed source without taking the exact URL's slot.
-      const knownSource = priorExactObjectSources.delete(key) || priorShownObjectSources.delete(sourceKey);
-      if (!knownSource && newObjectSources >= MAX_FINDINGS) {
-        if (!details) addScriptError(unspecifiedObjectError, scriptLocations(location));
-        return;
+      // Reserve the exact URL and the first alternate URL for each previous source.
+      // Further variants can share a bounded overflow pool after new sources fill up.
+      if (!priorExactObjectSources.has(key)) {
+        if (priorShownObjectSources.get(sourceKey)) priorShownObjectSources.set(sourceKey, false);
+        else if (newObjectSources < MAX_FINDINGS) newObjectSources++;
+        else if (extraRepeatedObjectSources < MAX_FINDINGS && priorShownObjectSources.has(sourceKey)) extraRepeatedObjectSources++;
+        else {
+          if (!details) addScriptError(unspecifiedObjectError, scriptLocations(location));
+          return;
+        }
       }
       group = {location, sourceKey, reports: 0, previewCount: 0, previews: new Map()};
       objectErrors.set(key, group);
-      if (!knownSource) newObjectSources++;
     }
     const order = nextFindingOrder++;
     if (!details) {
@@ -292,11 +297,11 @@ async function inspect(input) {
 
   /** Use previews only where the page session accounts for every report at that source. */
   const flushObjectErrors = () => {
-    const exactSources = new Set(), shownSources = new Set();
+    const exactSources = new Set(), shownSources = new Map();
     for (const [key, group] of objectErrors) {
       if (group.reports) {
         exactSources.add(key);
-        shownSources.add(group.sourceKey);
+        shownSources.set(group.sourceKey, true);
       }
       let remaining = group.reports;
       let fallbackOrder = group.firstOrder;
@@ -319,6 +324,7 @@ async function inspect(input) {
     priorExactObjectSources = exactSources;
     priorShownObjectSources = shownSources;
     newObjectSources = 0;
+    extraRepeatedObjectSources = 0;
     newObjectPreviews.clear();
   };
   /** Keep the earliest findings even when object details were collected later. */

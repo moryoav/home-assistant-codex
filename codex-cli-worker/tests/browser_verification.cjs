@@ -252,6 +252,8 @@ async function main() {
                 })));
               } else if (${noisy === 'query-then-exact'} && innerWidth < 1000) {
                 loadSource('mobile_only=1', () => setTimeout(() => loadSource('width=1440')));
+              } else if (${noisy === 'query-sources'} && innerWidth < 1000) {
+                loadSource('width=' + innerWidth, () => setTimeout(() => loadSource('version=3')));
               } else loadSource('width=' + innerWidth);
             }, 50);`}` : ''}
             ${bad ? `send({type:'call_service',domain:'light',service:'turn_on'});
@@ -561,7 +563,7 @@ async function main() {
     noisy = 'query-sources';
     const repeatedQuery = await inspect(input);
     assert.equal(repeatedQuery.findings[0].message, 'Dashboard script error (fixture_repeated_query_source)');
-    assert.equal(repeatedQuery.findings[0].count, 2);
+    assert.equal(repeatedQuery.findings[0].count, 3);
     assert.deepEqual(repeatedQuery.findings[0].viewports, ['desktop', 'mobile']);
     noisy = 'query-then-exact';
     const repeatedExact = await inspect(input);

@@ -195,24 +195,24 @@ async function inspect(input) {
   const resourceLabel = url => `${url.origin === origin ? '' : url.host}${url.pathname}`;
   let stage = 'launch';
   let browser, activePage, activeViewport;
-  const objectErrors = [], objectExceptions = [];
-  let matchObjectErrors = true;
+  const objectErrors = new Map();
+  let distinctObjectPreviews = 0;
   /**
    * Record a finding, counting repeats and the viewports it was seen in, and
    * add its message to the errors or blocked list when one is given. Messages
    * are cut to 300 characters; past 40 different findings, new ones are only
    * counted as omitted.
    */
-  const add = (list, value, kind = list === errors ? 'dashboard' : 'policy', details = {}) => {
+  const add = (list, value, kind = list === errors ? 'dashboard' : 'policy', details = {}, count = 1) => {
     const message = String(value).slice(0, 300);
     const key = JSON.stringify([kind, message, details]);
     let finding = findings.get(key);
     if (!finding) {
-      if (findings.size >= MAX_FINDINGS) { omitted++; return; }
+      if (findings.size >= MAX_FINDINGS) { omitted += count; return; }
       finding = {kind, message, count: 0, viewports: [], ...details}; findings.set(key, finding);
       if (list && !list.includes(message)) list.push(message);
     }
-    finding.count++;
+    finding.count += count;
     if (activeViewport && !finding.viewports.includes(activeViewport.name)) finding.viewports.push(activeViewport.name);
   };
   /** Report the decision that kept a request from reaching Home Assistant. */
@@ -225,41 +225,54 @@ async function inspect(input) {
     add(kind === 'diagnostic' ? null : blocked, message, kind, details);
   };
   /** Store sanitized error text and frame locations instead of a raw stack. */
-  const addScriptError = (text, locations) => {
+  const addScriptError = (text, locations, count = 1) => {
     const safe = text.replace(/https?:\/\/\S+/gi, url => scriptPath(url) || '[URL]');
     const message = safe.length <= 3 || safe === 'Object' ? `Unspecified dashboard script error (${safe})` : safe;
-    add(errors, message, 'dashboard', { script_locations: locations });
+    add(errors, message, 'dashboard', { script_locations: locations }, count);
   };
 
-  /** Preserve Playwright reports that did not receive a matching Chromium preview. */
-  const flushObjectErrors = () => {
-    for (const {location} of objectErrors.splice(0)) addScriptError('Object', scriptLocations(location));
-    objectExceptions.length = 0;
-  };
-
-  /** Pair reports as they arrive so repeated errors count toward one finding. */
+  /** Count both streams by source and retain only distinct preview details. */
   const recordObjectError = (location, details) => {
-    if (matchObjectErrors) {
-      const pending = details ? objectExceptions : objectErrors;
-      const counterparts = details ? objectErrors : objectExceptions;
-      const index = counterparts.findIndex(({location: other}) => other.url === location.url &&
-        other.line === location.line && other.column === location.column);
-      if (index !== -1) {
-        const [counterpart] = counterparts.splice(index, 1);
-        const exception = details ?? counterpart.details;
-        addScriptError(exception.message || 'Object', exception.locations);
+    const key = JSON.stringify([location.url, location.line, location.column]);
+    let group = objectErrors.get(key);
+    if (!group) {
+      if (objectErrors.size >= MAX_FINDINGS) {
+        if (!details) addScriptError('Object', scriptLocations(location));
         return;
       }
-      if (pending.length < MAX_FINDINGS) {
-        pending.push({location, details});
-        return;
-      }
-      // After dropping an event, a later preview at the same source could be
-      // paired with the wrong report. Keep the generic evidence for this viewport.
-      matchObjectErrors = false;
-      flushObjectErrors();
+      group = {location, reports: 0, previewCount: 0, previews: new Map()};
+      objectErrors.set(key, group);
     }
-    if (!details) addScriptError('Object', scriptLocations(location));
+    if (!details) {
+      group.reports++;
+      return;
+    }
+    group.previewCount++;
+    const signature = JSON.stringify(details);
+    const preview = group.previews.get(signature);
+    if (preview) preview.count++;
+    else if (distinctObjectPreviews < MAX_FINDINGS) {
+      group.previews.set(signature, {...details, count: 1});
+      distinctObjectPreviews++;
+    }
+  };
+
+  /** Use previews only where the page session accounts for every report at that source. */
+  const flushObjectErrors = () => {
+    for (const group of objectErrors.values()) {
+      let remaining = group.reports;
+      // Playwright also reports errors from workers, which can share a source
+      // with the page but are absent from the page's DevTools session.
+      if (group.reports === group.previewCount) {
+        for (const preview of group.previews.values()) {
+          addScriptError(preview.message || 'Object', preview.locations, preview.count);
+          remaining -= preview.count;
+        }
+      }
+      if (remaining) addScriptError('Object', scriptLocations(group.location), remaining);
+    }
+    objectErrors.clear();
+    distinctObjectPreviews = 0;
   };
   /** Return the errors, blocked items, and findings gathered so far. */
   const evidence = () => ({errors, blocked, findings: [...findings.values()], findings_omitted: omitted, ...permissions.evidence()});
@@ -485,7 +498,6 @@ async function inspect(input) {
       const page = await context.newPage();
       activePage = page;
       activeViewport = {name, width, height};
-      matchObjectErrors = true;
       await page.setViewportSize({ width, height });
       await watchObjectExceptions(context, page, (location, details) => {
         if (page === activePage) recordObjectError(location, details);

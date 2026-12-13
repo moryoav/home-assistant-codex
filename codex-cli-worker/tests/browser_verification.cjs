@@ -116,7 +116,22 @@ async function main() {
         "reject({get message() { console.error('fixture-getter-ran'); return 'fixture-private-field'; }});",
         "for (let i = 0; i < 45; i++) reject({code: 'repeat_failure'});",
         "reject({message: 'Fixture rejection after repeats'});",
+        "const shared = document.createElement('script'); shared.src = '/local/shared-object-error.js'; document.body.append(shared);",
       ].join('\n'));
+      return;
+    }
+    if (request.url === '/local/shared-object-error.js') {
+      response.setHeader('Content-Type', 'text/javascript');
+      response.end(`
+        function rejectShared(value) { Promise.reject(value); }
+        if (typeof document === 'undefined') {
+          rejectShared({message: 'Fixture worker rejection'});
+          setTimeout(() => postMessage('rejected'));
+        } else {
+          const worker = new Worker('/local/shared-object-error.js');
+          worker.onmessage = () => rejectShared({message: 'Fixture page rejection'});
+        }
+      `);
       return;
     }
     if (['/browser_mod.js', '/custom_icons/main.js', '/integration-a/frontend.js?v=123'].includes(request.url)) {
@@ -445,6 +460,10 @@ async function main() {
       item.script_locations?.[0]?.line === 6)?.count, 2);
     assert.equal(second.findings.find(item => item.message === 'Dashboard script error (repeat_failure)')?.count, 90);
     assert.equal(second.findings.find(item => item.message === 'Fixture rejection after repeats')?.count, 2);
+    const sharedErrors = second.findings.filter(item => item.script_locations?.[0]?.pathname === '/local/shared-object-error.js');
+    assert.equal(sharedErrors.length, 1, JSON.stringify(sharedErrors));
+    assert.equal(sharedErrors[0].message, 'Unspecified dashboard script error (Object)');
+    assert.equal(sharedErrors[0].count, 4);
     assert.doesNotMatch(JSON.stringify(second), /fixture-user|fixture-password|fixture-signature|fixture-fragment|fixture-private-field|fixture-getter-ran/);
     assert(second.findings.some(item => item.message.startsWith('Redirect /local/redirect.js') && item.permission_status === 'unavailable'));
     assert.equal(redirectedRequests, 0);

@@ -275,13 +275,14 @@ async function inspect(input) {
     else if (distinctObjectPreviews < MAX_FINDINGS) {
       group.previews.set(signature, {...normalized, count: 1, order});
       distinctObjectPreviews++;
-    }
+    } else group.firstDiscardedOrder ??= order;
   };
 
   /** Use previews only where the page session accounts for every report at that source. */
   const flushObjectErrors = () => {
     for (const group of objectErrors.values()) {
       let remaining = group.reports;
+      let fallbackOrder = group.firstOrder;
       // Playwright also reports errors from workers, which can share a source
       // with the page but are absent from the page's DevTools session.
       if (group.reports === group.previewCount) {
@@ -292,8 +293,10 @@ async function inspect(input) {
           first = false;
           remaining -= preview.count;
         }
+        if (group.firstDiscardedOrder !== undefined)
+          fallbackOrder = Math.max(fallbackOrder, group.firstDiscardedOrder);
       }
-      if (remaining) addScriptError(unspecifiedObjectError, scriptLocations(group.location), remaining, group.firstOrder);
+      if (remaining) addScriptError(unspecifiedObjectError, scriptLocations(group.location), remaining, fallbackOrder);
     }
     objectErrors.clear();
     distinctObjectPreviews = 0;

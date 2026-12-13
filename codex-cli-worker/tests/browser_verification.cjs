@@ -84,7 +84,7 @@ async function main() {
   const redirectTarget = http.createServer((_request, response) => { redirectedRequests++; response.end('external'); });
   await new Promise(resolve => redirectTarget.listen(0, '127.0.0.1', resolve));
   let bad = false, reject = false, external = false, permissionRequests = false, malformedMap = false, busyReads = true, deniedRead = false, fillConditions = false;
-  let noisy = false;
+  let noisy = null;
   const server = http.createServer((request, response) => {
     requests.push(request.url);
     if (request.url.startsWith('/api/map_tiles/raster/')) {
@@ -213,10 +213,12 @@ async function main() {
             ${busyReads ? `for (let index = 0; index < 650; index++) ids.lastPing = send({type:'ping'});` : ''}
             await fetch('/api/states/light.kitchen', {headers:{Authorization:'Bearer '+token.access_token}});
             await fetch('/api/calendars/calendar.fixture?start=2026-01-01&end=2026-01-02', {headers:{Authorization:'Bearer '+token.access_token}});
-            ${noisy ? `Promise.reject({message: 'Fixture first object error'});
+            ${noisy === 'console' ? `Promise.reject({message: 'Fixture first object error'});
             setTimeout(() => {
               for (let i = 0; i < 40; i++) console.error('Fixture later error ' + i);
             }, 50);` : ''}
+            ${noisy === 'objects' ? `
+            for (let i = 0; i < 41; i++) Promise.reject({code: 'fixture_variant_' + i});` : ''}
             ${bad ? `send({type:'call_service',domain:'light',service:'turn_on'});
             // A reused ID is refused, as Core would, and the connection keeps working.
             ws.send(JSON.stringify({id:1,type:'get_states'}));
@@ -496,14 +498,20 @@ async function main() {
     const reviewTypes = second.permission_candidates.filter(item => item.kind === 'websocket').map(item => JSON.parse(item.request).type);
     assert.deepEqual(reviewTypes.sort(), ['call_service', 'knob_swipe_navigation/navigation_result', 'recorder/clear_statistics', 'subscribe_events']);
     bad = false;
-    noisy = true;
+    noisy = 'console';
     const noisyResult = await inspect(input);
     assert.equal(noisyResult.findings.length, 40);
     assert.equal(noisyResult.findings[0].message, 'Fixture first object error');
     assert.equal(noisyResult.findings[0].count, 2);
     assert.deepEqual(noisyResult.findings[0].viewports, ['desktop', 'mobile']);
     assert.equal(noisyResult.findings_omitted, 2);
-    noisy = false;
+    noisy = 'objects';
+    const variants = await inspect(input);
+    assert.deepEqual(variants.findings.map(item => item.message),
+      Array.from({length: 40}, (_, i) => `Dashboard script error (fixture_variant_${i})`));
+    assert(variants.findings.every(item => item.count === 2));
+    assert.equal(variants.findings_omitted, 2);
+    noisy = null;
     fillConditions = true;
     const beforeConditions = upstream.filter(type => type === 'subscribe_condition').length;
     const limited = await inspect(input);

@@ -7,7 +7,7 @@
 - Removed GPT-5.6 Sol and GPT-5.6 Terra ahead of [their retirement for most Codex users](https://learn.chatgpt.com/docs/models). Choose GPT-6.2 Sol or GPT-6.1 Terra, respectively, if you were using either model. GPT-5.6 Luna is still available.
 - Removed the retired GPT-5.5 model, the legacy GPT-5.3-Codex alias, and the unsupported Minimal reasoning option.
 
-This version requires a manual app update. If the app configuration still uses a removed value, open **Configuration** and choose a supported model or reasoning level before updating. If an existing chat uses a retired model, pick a supported model in that chat before sending another message.
+After updating, open **Configuration** and replace any removed model or reasoning values. If the worker fails to start, save the new settings and start it again. If an existing chat uses a retired model, pick a supported model in that chat before sending another message.
 
 ## 0.1.88
 

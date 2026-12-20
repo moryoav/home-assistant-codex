@@ -546,12 +546,16 @@ class ModelSelectionTests(unittest.TestCase):
         )
         self.assertIn("HA_URL", translations["configuration"]["ha_url"]["description"])
 
-    def test_default_model_omits_model_argument(self) -> None:
-        """The default option lets Codex pick the model, and the model the chat names meanwhile is one on offer."""
+    def test_default_model_lets_codex_choose_on_start_and_resume(self) -> None:
+        """The CLI picks the default even when a resumed thread saved a different model."""
         session = self.session_for_model("default")
-
         self.assertNotIn("model", session.thread_params)
-        # The chat names the bundled CLI's pick until the CLI reports its own; it must be a model on offer.
+        resumed = self.session_for_model("default", "019fc242-910a-7c92-a17d-54c014e19fc4")
+        self.assertNotIn("model", resumed.thread_params)
+        self.assertEqual(
+            resumed.thread_params["config"],
+            {"model_reasoning_effort": resumed.turn_params["effort"]},
+        )
         self.assertIn(server.CLI_DEFAULT_MODEL, server.CHAT_MODEL_EFFORTS)
 
     def test_explicit_model_is_passed_to_codex(self) -> None:

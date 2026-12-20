@@ -3782,6 +3782,10 @@ def create_approval_session(
     model = execution["model"]
     if model != "default":
         thread_params["model"] = model
+    elif session_id:
+        # Setting the current effort at resume makes Codex resolve its configured
+        # default model instead of restoring the thread's previous model.
+        thread_params["config"] = {"model_reasoning_effort": execution["reasoning_effort"]}
     policies = {
         "read-only": {"type": "readOnly", "networkAccess": False},
         "workspace-write": {"type": "workspaceWrite", "networkAccess": False, "writableRoots": ["/config"]},

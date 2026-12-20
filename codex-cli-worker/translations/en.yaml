@@ -1,7 +1,7 @@
 configuration:
   codex_model:
     name: Codex model
-    description: Model passed to Codex CLI. Use default to let Codex CLI choose its recommended model. Explicit choices include GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.2 Astra, GPT-6 Astra, GPT-6.1 Sol, GPT-6.1 Terra, GPT-6 Sol, GPT-6 Luna, and GPT-5.6 Sol, Terra, and Luna. Model availability depends on your account.
+    description: Model passed to Codex CLI. Use default to let Codex CLI choose its recommended model. Explicit choices include GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.2 Astra, GPT-6 Astra, GPT-6.1 Sol, GPT-6.1 Terra, GPT-6 Sol, GPT-6 Luna, and GPT-5.6 Luna. Model availability depends on your account.
   model_reasoning_effort:
     name: Model reasoning effort
     description: Reasoning effort passed to Codex CLI for supported models. low is lighter; medium is balanced; high uses more reasoning; xhigh uses extra reasoning.

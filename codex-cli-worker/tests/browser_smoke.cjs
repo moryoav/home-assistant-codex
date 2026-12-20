@@ -772,7 +772,7 @@ function pngBuffer(width = 8, height = 6) {
         ),
       ["GPT-6.3 Astra✓"],
     );
-    assert.equal(await page.locator("#model-options .model-option").count(), 11);
+    assert.equal(await page.locator("#model-options .model-option").count(), 9);
     await page
       .getByRole("button", { name: "GPT-5.6 Luna", exact: true })
       .click();

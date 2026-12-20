@@ -197,19 +197,16 @@ API: `GET /status` has `integration` with `state` (`ok`, `starting`, `not_instal
 
 ## Model
 
-`codex_model` is a dropdown. The default value, `default`, lets the bundled Codex CLI choose a model for your account. Explicit choices are `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, and `gpt-5.6-luna`. Availability depends on your account. The app bundles Codex CLI **0.172.0**.
-
-The worker treats the legacy `gpt-5.3-codex` value as `default`. The retired `gpt-5.5` choice stays in the app's option list for existing installations and runs `gpt-5.6-sol`; it is not offered in the chat's model picker.
+`codex_model` is a dropdown. The default value, `default`, lets the bundled Codex CLI choose a model for your account. Explicit choices are `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, and `gpt-5.6-luna`. Availability depends on your account. The app bundles Codex CLI **0.179.0**.
 
 `model_reasoning_effort` controls how much reasoning Codex asks supported models to use for each task. The app passes it for each app-server exchange. Available values are:
 
-- `minimal`: legacy value, normalized to `medium`.
 - `low`: lighter reasoning.
 - `medium`: balanced default.
 - `high`: more reasoning, usually slower and more quota-intensive.
 - `xhigh`: extra reasoning where the selected model supports it.
 
-The app configuration offers `low`, `medium`, `high`, and `xhigh` for all listed models. The chat also offers Max and Ultra where supported; see [Per-conversation model and reasoning](#per-conversation-model-and-reasoning). The worker maps `minimal` to `medium`, including when the model is `default`. See the [Codex models guide](https://learn.chatgpt.com/docs/models) for current availability.
+The app configuration offers `low`, `medium`, `high`, and `xhigh` for all listed models. The chat also offers Max and Ultra where supported; see [Per-conversation model and reasoning](#per-conversation-model-and-reasoning). See the [Codex models guide](https://learn.chatgpt.com/docs/models) for current availability.
 
 `reasoning_summary` controls the reasoning summaries shown in the activity list under your latest message. The worker passes it with each app-server turn. The default is `concise`, and the setting controls which summaries Codex reports.
 

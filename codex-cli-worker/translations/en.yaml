@@ -1,10 +1,10 @@
 configuration:
   codex_model:
     name: Codex model
-    description: Model passed to Codex CLI. Use default to let Codex CLI choose its recommended model. Explicit choices include GPT-6.2 Sol, GPT-6.2 Astra, GPT-6 Astra, GPT-6.1 Sol, GPT-6.1 Terra, GPT-6 Sol, GPT-6 Luna, and GPT-5.6 Sol, Terra, and Luna. Model availability depends on your account. The deprecated gpt-5.5 choice is listed for existing setups and runs GPT-5.6 Sol. Legacy GPT-5.3-Codex selections follow the CLI default.
+    description: Model passed to Codex CLI. Use default to let Codex CLI choose its recommended model. Explicit choices include GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.2 Astra, GPT-6 Astra, GPT-6.1 Sol, GPT-6.1 Terra, GPT-6 Sol, GPT-6 Luna, and GPT-5.6 Sol, Terra, and Luna. Model availability depends on your account.
   model_reasoning_effort:
     name: Model reasoning effort
-    description: Reasoning effort passed to Codex CLI for supported models. low is lighter; medium is balanced; high uses more reasoning; xhigh uses extra reasoning. minimal is not supported by the current models and runs medium.
+    description: Reasoning effort passed to Codex CLI for supported models. low is lighter; medium is balanced; high uses more reasoning; xhigh uses extra reasoning.
   reasoning_summary:
     name: Reasoning summaries
     description: How much of its thinking Codex reports while it works. concise shows short headlines in the chat activity list, detailed asks for fuller summaries, and none hides reasoning from the list. Commands, file edits, searches, and progress notes are shown regardless.

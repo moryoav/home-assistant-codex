@@ -459,7 +459,6 @@ class UsageProcessCleanupTests(unittest.TestCase):
             self.assertEqual(server.default_model(options), "gpt-6-luna")
             # A model named in the add-on options is not left to the CLI.
             self.assertEqual(server.default_model({"codex_model": "gpt-6-sol"}), "gpt-6-sol")
-            self.assertEqual(server.default_model({"codex_model": "gpt-5.5"}), "gpt-5.6-sol")
 
     def test_a_change_of_account_forgets_the_model_the_cli_picked(self) -> None:
         """Signing out forgets the remembered model, and a usage check that was running meanwhile does not restore it."""
@@ -530,8 +529,7 @@ class ModelSelectionTests(unittest.TestCase):
         self.assertEqual(server.DEFAULT_OPTIONS["codex_model"], "default")
         self.assertEqual(
             config["schema"]["codex_model"],
-            "list(default|gpt-6.2-sol|gpt-6.2-astra|gpt-6-astra|gpt-6.1-sol|gpt-6.1-terra|"
-            "gpt-6-sol|gpt-6-luna|gpt-5.6-sol|gpt-5.6-terra|gpt-5.6-luna|gpt-5.5)",
+            "list(default|" + "|".join(server.CHAT_MODEL_EFFORTS) + ")",
         )
 
     def test_home_assistant_api_url_defaults_to_core(self) -> None:
@@ -555,32 +553,6 @@ class ModelSelectionTests(unittest.TestCase):
         self.assertNotIn("model", session.thread_params)
         # The chat names the bundled CLI's pick until the CLI reports its own; it must be a model on offer.
         self.assertIn(server.CLI_DEFAULT_MODEL, server.CHAT_MODEL_EFFORTS)
-
-    def test_legacy_default_model_omits_model_argument(self) -> None:
-        """The old default gpt-5.3-codex is treated like the default model option."""
-        session = self.session_for_model("gpt-5.3-codex")
-
-        self.assertNotIn("model", session.thread_params)
-
-    def test_retired_option_model_runs_on_the_next_model_up(self) -> None:
-        """A retired model saved in the add-on options runs on the model that replaces it."""
-        session = self.session_for_model("gpt-5.5")
-
-        self.assertEqual(session.thread_params["model"], "gpt-5.6-sol")
-
-    def test_retired_models_stay_accepted_and_lead_to_an_offered_model(self) -> None:
-        """Every retired model stays in the option schema, is not offered in chats, and leads to a model that is."""
-        config = server.yaml.safe_load(
-            (SERVER_PATH.parent / "config.yaml").read_text(encoding="utf-8")
-        )
-        accepted = config["schema"]["codex_model"].removeprefix("list(").removesuffix(")").split("|")
-
-        for model in server.RETIRED_MODELS:
-            with self.subTest(model=model):
-                # Home Assistant does not start an app whose saved option is missing from the list.
-                self.assertIn(model, accepted)
-                self.assertNotIn(model, server.CHAT_MODEL_EFFORTS)
-                self.assertIn(server.current_model(model), server.CHAT_MODEL_EFFORTS)
 
     def test_explicit_model_is_passed_to_codex(self) -> None:
         """A model named in the options is passed to app-server on new and resumed sessions."""

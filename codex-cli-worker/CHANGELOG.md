@@ -6,7 +6,7 @@
 - Added GPT-6.3 Astra to the app configuration and chat model picker. With the model set to `default`, Codex may choose GPT-6.3 Astra for eligible accounts.
 - Removed the retired GPT-5.5 model, the legacy GPT-5.3-Codex alias, and the unsupported Minimal reasoning option.
 
-If the app configuration still uses a removed value, open **Configuration** and choose a supported model or reasoning level before updating. If an existing chat uses a retired model, pick a supported model in that chat before sending another message.
+This version requires a manual app update. If the app configuration still uses a removed value, open **Configuration** and choose a supported model or reasoning level before updating. If an existing chat uses a retired model, pick a supported model in that chat before sending another message.
 
 ## 0.1.88
 

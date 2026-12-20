@@ -79,7 +79,8 @@ def main():
     parser.add_argument("--ssh", action="store_true", help="Exercise the packaged SSH client against a local fixed-command server")
     args = parser.parse_args()
     binary = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
-    assert "0.179.0" in subprocess.check_output([binary, "--version"], text=True)
+    version_tokens = subprocess.check_output([binary, "--version"], text=True).split()
+    assert "0.179.0" in version_tokens, version_tokens
     cache = Path.home() / ".cache"
     cache.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ha-approval-smoke-", dir=cache) as temporary, ExitStack() as resources:

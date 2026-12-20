@@ -43,7 +43,6 @@ const effortLabels = {
   xhigh: "Extra High",
   max: "Max",
   ultra: "Ultra",
-  minimal: "Minimal",
 };
 const effortDescriptions = {
   low: "Fast responses with lighter reasoning.",

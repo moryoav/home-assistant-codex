@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.89
+
+- Updated the bundled Codex CLI to [0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0).
+- Added GPT-6.3 Astra to the app configuration and chat model picker. With the model set to `default`, Codex may choose GPT-6.3 Astra for eligible accounts.
+- Removed GPT-5.6 Sol and GPT-5.6 Terra ahead of [their retirement for most Codex users](https://learn.chatgpt.com/docs/models). Choose GPT-6.2 Sol or GPT-6.1 Terra, respectively, if you were using either model. GPT-5.6 Luna is still available.
+- Removed the retired GPT-5.5 model, the legacy GPT-5.3-Codex alias, and the unsupported Minimal reasoning option.
+
+After updating, open **Configuration** and replace any removed model or reasoning values. If the worker fails to start, save the new settings and start it again. If an existing chat uses a retired model, pick a supported model in that chat before sending another message.
+
 ## 0.1.88
 
 - Improved dashboard verification for script errors reported as `Object`. The report shows the available error message, code, and source locations. It strips sensitive URL details and redacts recognized credentials.

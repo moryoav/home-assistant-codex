@@ -85,7 +85,8 @@ def assert_data_results(request):
 def main():
     """Run both CLI transports: private MCP reads work while shell networking stays sandboxed."""
     binary = os.environ.get("HA_TEST_CODEX", "/usr/local/bin/codex")
-    assert "0.172.0" in subprocess.check_output([binary, "--version"], text=True)
+    version_tokens = subprocess.check_output([binary, "--version"], text=True).split()
+    assert "0.179.0" in version_tokens, version_tokens
     # Private files must be outside both the workspace and writable /tmp, just
     # like /data/ha-data is outside /config in the app container.
     cache = Path.home() / ".cache"

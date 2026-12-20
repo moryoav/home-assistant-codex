@@ -119,11 +119,12 @@ DEFAULT_OPTIONS = {
     "HA_TOKEN": "",
 }
 BACKUP_RETENTION_DAYS_RANGE = (1, 365)
-REASONING_EFFORTS = {"minimal", "low", "medium", "high", "xhigh"}
+REASONING_EFFORTS = {"low", "medium", "high", "xhigh"}
 # Codex only emits reasoning items when summaries are requested; "auto" produced none.
 REASONING_SUMMARIES = {"concise", "detailed", "none"}
 # Model choices for the bundled CLI. Availability depends on the signed-in account.
 CHAT_MODELS = (
+    ("gpt-6.3-astra", "GPT-6.3 Astra", ("low", "medium", "high", "xhigh", "max", "ultra")),
     ("gpt-6.2-sol", "GPT-6.2 Sol", ("low", "medium", "high", "xhigh", "max", "ultra")),
     ("gpt-6.2-astra", "GPT-6.2 Astra", ("low", "medium", "high", "xhigh", "max", "ultra")),
     ("gpt-6-astra", "GPT-6 Astra", ("low", "medium", "high", "xhigh", "max", "ultra")),
@@ -131,19 +132,12 @@ CHAT_MODELS = (
     ("gpt-6.1-terra", "GPT-6.1 Terra", ("low", "medium", "high", "xhigh", "max", "ultra")),
     ("gpt-6-sol", "GPT-6 Sol", ("low", "medium", "high", "xhigh", "max", "ultra")),
     ("gpt-6-luna", "GPT-6 Luna", ("low", "medium", "high", "xhigh", "max")),
-    ("gpt-5.6-sol", "GPT-5.6 Sol", ("low", "medium", "high", "xhigh", "max", "ultra")),
-    ("gpt-5.6-terra", "GPT-5.6 Terra", ("low", "medium", "high", "xhigh", "max", "ultra")),
     ("gpt-5.6-luna", "GPT-5.6 Luna", ("low", "medium", "high", "xhigh", "max")),
 )
 CHAT_MODEL_EFFORTS = {model: efforts for model, _, efforts in CHAT_MODELS}
 # The model the bundled CLI picks when none is named. The CLI refreshes its model
 # list per account, so the model its own /status names replaces this once seen.
-CLI_DEFAULT_MODEL = "gpt-6.2-sol"
-# Models that are no longer offered, each with the next model up. An add-on option
-# or a chat that still has one selected runs on the first model in that chain
-# that is still offered. The option schema keeps accepting them: Home Assistant
-# does not start an app whose saved option is missing from the list.
-RETIRED_MODELS = {"gpt-5.5": "gpt-5.6-sol"}
+CLI_DEFAULT_MODEL = "gpt-6.3-astra"
 DEFAULT_CHAT_SETTINGS = {"model": None, "reasoning_effort": None}
 
 AGENTS_MAX_BYTES = 256 * 1024
@@ -418,41 +412,19 @@ def backup_retention_days(options: dict[str, Any] | None = None) -> int:
     return min(high, max(low, days))
 
 
-def current_model(model: Any) -> Any:
-    """Return the model that replaces one that is no longer offered."""
-    while isinstance(model, str) and model in RETIRED_MODELS:
-        model = RETIRED_MODELS[model]
-    return model
-
-
 def default_model(options: dict[str, Any]) -> str:
     """Return the model a chat runs on when it has not selected one."""
-    model = current_model(str(options.get("codex_model") or "default"))
-    if model in {"default", "gpt-5.3-codex"}:
+    model = str(options.get("codex_model") or "default")
+    if model == "default":
         # The add-on leaves the choice to the CLI.
         with usage_lock:
             return str(usage_state.get("_default_model") or CLI_DEFAULT_MODEL)
     return model
 
 
-def current_chat_settings(settings: dict[str, Any]) -> dict[str, Any]:
-    """Return chat selections with a model that is no longer offered replaced by the next one up."""
-    settings = copy.deepcopy(settings)
-    model = current_model(settings.get("model"))
-    if model != settings.get("model"):
-        settings["model"] = model
-        # The replacement may not support a level the retired model did.
-        if settings.get("reasoning_effort") not in CHAT_MODEL_EFFORTS.get(model, ()):
-            settings["reasoning_effort"] = None
-    return settings
-
-
 def resolve_chat_settings(settings: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
     """Resolve inheritance once per turn, without changing shared options."""
-    settings = current_chat_settings(settings)
-    model = settings.get("model") or current_model(str(options.get("codex_model") or "default"))
-    if model == "gpt-5.3-codex":
-        model = "default"
+    model = settings.get("model") or str(options.get("codex_model") or "default")
     # A run on default names no model; its levels are those of the model the CLI picks.
     efforts = CHAT_MODEL_EFFORTS.get(
         default_model(options) if model == "default" else model, ("low", "medium", "high", "xhigh")
@@ -466,8 +438,7 @@ def resolve_chat_settings(settings: dict[str, Any], options: dict[str, Any]) -> 
         effort = "medium"
     if effort is None:
         effort = model_reasoning_effort(options)
-        # The add-on level may not suit the model: none offered supports minimal, and
-        # neither does the model the CLI picks for default, which gets it unchanged.
+        # The selected model determines which reasoning levels it accepts.
         if effort not in efforts:
             effort = "medium"
     return {"model": model, "reasoning_effort": effort}
@@ -476,20 +447,17 @@ def resolve_chat_settings(settings: dict[str, Any], options: dict[str, Any]) -> 
 def parse_chat_settings(payload: dict[str, Any], task: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return the chat settings a request carries, or else the task's saved ones, after checking them.
 
-    A model or level of None follows the add-on default. A model that is no
-    longer offered is replaced, and an unsupported choice raises ValueError.
+    A model or level of None follows the add-on default. An unsupported choice raises ValueError.
     """
     settings = payload.get("chat_settings", (task or {}).get("chat_settings", DEFAULT_CHAT_SETTINGS))
     if not isinstance(settings, dict) or set(settings) - set(DEFAULT_CHAT_SETTINGS):
         raise ValueError("chat_settings must contain only model and reasoning_effort.")
     settings = {**DEFAULT_CHAT_SETTINGS, **settings}
-    model, effort = current_model(settings["model"]), settings["reasoning_effort"]
+    model, effort = settings["model"], settings["reasoning_effort"]
     if model is not None and (not isinstance(model, str) or model not in CHAT_MODEL_EFFORTS):
         raise ValueError("Select a supported model or use the add-on default.")
     if effort is not None and (not isinstance(effort, str) or effort not in {"low", "medium", "high", "xhigh", "max", "ultra"}):
         raise ValueError("Select a supported reasoning level or use the add-on default.")
-    # Only after the checks: replacing a retired model drops a level its replacement lacks.
-    settings = current_chat_settings(settings)
     resolve_chat_settings(settings, read_options())
     return settings
 
@@ -1936,7 +1904,7 @@ def task_payload(task: dict[str, Any], *, summary: bool = False, private: bool =
         result["pinned"] = bool(task.get("pinned"))
     else:
         result = copy.deepcopy(task)
-        result["chat_settings"] = current_chat_settings(task.get("chat_settings", DEFAULT_CHAT_SETTINGS))
+        result.setdefault("chat_settings", DEFAULT_CHAT_SETTINGS.copy())
         result["turns"] = task_turns(task)
         result["history_incomplete"] = task.get("history_incomplete", "turns" not in task)
         result["browser_retry"] = verification.retry_status(task.get("task_id"))
@@ -3812,8 +3780,12 @@ def create_approval_session(
     if session_id:
         thread_params["threadId"] = session_id
     model = execution["model"]
-    if model not in {"default", "gpt-5.3-codex"}:
+    if model != "default":
         thread_params["model"] = model
+    elif session_id:
+        # Setting the current effort at resume makes Codex resolve its configured
+        # default model instead of restoring the thread's previous model.
+        thread_params["config"] = {"model_reasoning_effort": execution["reasoning_effort"]}
     policies = {
         "read-only": {"type": "readOnly", "networkAccess": False},
         "workspace-write": {"type": "workspaceWrite", "networkAccess": False, "writableRoots": ["/config"]},
